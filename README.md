@@ -79,5 +79,20 @@ rgc pack --target android    # 自动同步 Capacitor Android 工程
 
 ## 配套模板
 
-- [`templates/game-starter`](file:///e:/AI/google/rgc-game-kit/templates/game-starter)：对齐 `GAME_DEV_MASTER_ARCHITECTURE.md` 的 Day-1 标准游戏模板（含 `core + shells/web + shells/minigame + dev`）。
-- [`templates/cloud-worker`](file:///e:/AI/google/rgc-game-kit/templates/cloud-worker)：可直接部署到 Cloudflare Workers + KV 的多游戏共享后端（云存档 + Remote Config + 排行榜 + 埋点）。
+- [`templates/game-starter`](./templates/game-starter)：对齐 `GAME_DEV_MASTER_ARCHITECTURE.md` 的 Day-1 标准游戏模板（含 `core + shells/web + shells/minigame + dev + AGENTS.md`）。
+- [`templates/cloud-worker`](./templates/cloud-worker)：可直接部署到 Cloudflare Workers + KV 的多游戏共享后端（云存档 + Remote Config + 排行榜 + 埋点）。
+
+---
+
+## 工程文档与协议索引
+
+| 文档 | 内容摘要 |
+| :--- | :--- |
+| [AGENTS.md](./AGENTS.md) | 本仓库 AI 与研发协作铁律、扩展新渠道/云提供方 SOP、发版门禁 |
+| [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) | 总体分层、多仓模型、1 核多壳、正交多云与 Vite 编译期裁剪架构 |
+| [docs/PROTOCOLS.md](./docs/PROTOCOLS.md) | `IPlatformAdapter` / `ICloudProvider` 契约、自建云 REST API v1、存档信封与埋点协议 |
+| [docs/DEVELOPMENT_GUIDE.md](./docs/DEVELOPMENT_GUIDE.md) | 新游戏 3 分钟开坑、老游戏无痛迁移 SOP、多云混搭与 Cloudflare Worker 部署 |
+| [docs/TESTING_AND_QA.md](./docs/TESTING_AND_QA.md) | 单元测试矩阵、端到端 Tree-Shaking 验证 SOP、包体红线与各渠道提审检查表 |
+| [docs/HANDOFF.md](./docs/HANDOFF.md) | 交接运维信息、8 款现有游戏接入台账、版本发布与下游升级流程、Roadmap |
+| [docs/COMPLIANCE_AND_SECURITY.md](./docs/COMPLIANCE_AND_SECURITY.md) | 国内游戏合规红线、广告防自刷、ICP 备案边界与安全凭据规范 |
+| [CHANGELOG.md](./CHANGELOG.md) / [LICENSE](./LICENSE) | 版本变更日志与 MIT 开源协议 |

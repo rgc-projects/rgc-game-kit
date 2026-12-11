@@ -1,0 +1,24 @@
+# Changelog
+
+All notable changes to `@rgc/game-kit` will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+- Complete enterprise engineering documentation suite (`AGENTS.md`, `LICENSE`, `CHANGELOG.md`, `docs/ARCHITECTURE.md`, `docs/PROTOCOLS.md`, `docs/DEVELOPMENT_GUIDE.md`, `docs/TESTING_AND_QA.md`, `docs/HANDOFF.md`, `docs/COMPLIANCE_AND_SECURITY.md`).
+- GitHub Actions CI workflow (`.github/workflows/ci.yml`) enforcing typecheck, unit tests, and build on push/PR.
+- Starter template `AGENTS.md` automatically provisioned by `rgc init`.
+
+## [0.1.0] - 2026-12-11
+
+### Added
+- **Core Primitives (`@rgc/game-kit/core`)**: `TypedEventBus`, `FixedStepAccumulator`, `SeededRng`, `ObjectPool`, `createMigrationPipeline`, `encodeSaveCode` / `decodeSaveCode` (with FNV-1a checksum).
+- **Unified SDK (`@rgc/game-kit/sdk`)**: `RgcGameSdk` facade, hardened `AdController` state machine, `DualSlotLocalStore` (with backup recovery & `legacyStorageKeys`), `SyncCoordinator` (zero-overwrite iron rule + cooldown/backoff), `RemoteConfigManager`, `TelemetryClient`, and CN compliance notice builders.
+- **Platform Adapters**: `web`, `taptap` (with iPad safe-area circuit breakers & PC portrait pointer detection), `wechat`, and `capacitor`.
+- **Pluggable Cloud Providers**: `local`, `taptap-cloud`, `wechat-cloud`, `custom-http`, and `composite` mix-and-match router.
+- **Vite Plugin (`@rgc/game-kit/vite`)**: Compile-time `virtual:rgc-sdk` generator with 100% tree-shaking of unselected platforms & clouds and automatic `./` base & non-HTML shell entry handling.
+- **CLI (`rgc`)**: `init`, `doctor`, `dev`, `build`, `pack` (TapTap H5 POSIX-ZIP, WeChat `game.json` & `project.config.json`, Capacitor sync, Web), and `check` production bundle gatekeeper.
+- **Templates**: `templates/game-starter` (1-Core + Multi-Shell Day-1 starter) and `templates/cloud-worker` (multi-game Cloudflare Workers + KV backend).

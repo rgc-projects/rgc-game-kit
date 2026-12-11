@@ -74,6 +74,10 @@
     "dist",
     "src/virtual.d.ts",
     "templates",
+    "docs",
+    "AGENTS.md",
+    "CHANGELOG.md",
+    "LICENSE",
     "README.md"
   ],
   "scripts": {

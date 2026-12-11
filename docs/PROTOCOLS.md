@@ -1,0 +1,176 @@
+# `@rgc/game-kit` 接口与通信协议规范（Protocols & Contracts）
+
+> 本文档定义 `@rgc/game-kit` 内部各层契约、自建云后端 REST API v1 协议、存档信封与离线存档码格式以及埋点规范。所有客户端、后端与新渠道适配器必须严格遵守本协议。
+
+---
+
+## 1. 平台适配器协议（`IPlatformAdapter`）
+
+源码定义见 [`src/sdk/types.ts`](../src/sdk/types.ts)。任何新平台适配器必须满足以下语义保证：
+
+| 方法 / 属性 | 必须遵守的契约 |
+| :--- | :--- |
+| `id` | 编译期唯一标识（`web \| taptap \| wechat \| capacitor`） |
+| `init()` | 幂等异步初始化，绝不抛未捕获异常阻塞游戏首屏 |
+| `getSafeInsets()` | 必须返回 CSS 逻辑像素（非物理像素），且包含脏数据熔断与物理上限夹紧（竖屏左右恒为 `0`） |
+| `vibrate(level)` | 内置 `≥ 45ms` 节流保护，不支持设备静默无报错 |
+| `login()` | 失败时降级返回 `{ isAuthorized: false, provider }`，禁止 reject 导致游戏卡死 |
+| `bindLifecycle(handlers)` | 必须返回幂等清理函数 `() => void`；后台切出触发 `onPause`，前台恢复触发 `onResume` |
+| `playRewardedAd(adUnitId, cb)` | 进入实际播放时必须触发 `cb.onShowing()`；关闭时明确区分 `rewarded: true` 与 `reason: 'incomplete' \| 'error' \| 'unsupported'` |
+
+---
+
+## 2. 云服务提供方协议（`ICloudProvider`）
+
+云服务由 4 个可选能力域组成，缺失某个域时上层 SDK 自动静默降级：
+
+- **`save`**：`isSupported()` / `pull<T>(slot)` / `push<T>(slot, envelope)`
+- **`remoteConfig`**：`fetchAll()` 返回键值对象
+- **`leaderboard`**：`mode`（`'not_available' | 'in_game' | 'native'`）/ `submit(boardId, score, meta?)` / `getEntries(boardId, opts?)`
+- **`telemetry`**：`flush(events)` 返回是否送达成功（失败时客户端自动保留至队列重试）
+
+---
+
+## 3. 统一存档信封与离线存档码协议
+
+### 3.1 `CloudSaveEnvelope<T>` JSON 协议
+无论底层是 TapTap 云存档、微信云开发还是自建 HTTP 后端，云端存取的数据信封统一遵循以下结构：
+
+```json
+{
+  "gameId": "taba-squishy-lab",
+  "slot": "main",
+  "schemaVersion": 1,
+  "updatedAtMs": 1765440000000,
+  "progressScore": 2450,
+  "checksum": "8a4f1c2e",
+  "revision": "m3k9x_a1b2",
+  "payload": {
+    "schemaVersion": 1,
+    "coins": 188
+  }
+}
+```
+
+- `checksum`：对 `JSON.stringify(payload)` 计算的 8 位小写十六进制 FNV-1a 校验码。
+- `progressScore`：由各游戏提供的单调递增进度权重（如等级、关卡、时长），用于跨端冲突默认仲裁。
+- `revision`：云端生成的乐观版本标识（TapTap 为 `archiveUuid`，微信为文档 `_id`，自定义云为服务端修订号）。
+
+### 3.2 离线存档码编码协议
+- **标准格式（v1 带完整性校验）**：`<PREFIX>:<CHECKSUM_8HEX>:<BASE64_UTF8>`
+  - 示例：`SQ1:3f9a01b2:eyJzY2hlbWFWZXJzaW9uIjoxLCJjb2lucyI6MTg4fQ==`
+- **历史兼容格式（无校验码）**：`<PREFIX>:<BASE64_UTF8>`
+  - `decodeSaveCode` 同时兼容两种格式；若存在 3 段则强制验证校验码，篡改或截断返回 `null`。
+
+---
+
+## 4. 自建云服务 REST API v1 协议（`@rgc/game-kit/cloud/custom`）
+
+适用于 `templates/cloud-worker`（Cloudflare Workers + KV/D1）或任何自建 HTTP 服务端。
+
+### 4.1 公共请求头
+
+| Header | 必填 | 说明 |
+| :--- | :--- | :--- |
+| `Content-Type` | 是 | `application/json` |
+| `X-RGC-Game` | 是 | 当前游戏唯一 `gameId` |
+| `X-RGC-Platform` | 是 | 当前运行平台（`web \| taptap \| wechat \| capacitor`） |
+| `X-RGC-Player` | 是 | 玩家标识（游客设备 ID 或渠道登录 ID） |
+| `X-RGC-Key` | 选填 | 若服务端配置了 `API_KEY`，客户端需附带公开接入键 |
+| `X-RGC-Auth-Code` | 选填 | 平台登录授权码（用于服务端换取实名/渠道 OpenID） |
+
+### 4.2 接口清单
+
+#### (1) 读取云存档
+- **请求**：`GET /v1/games/:gameId/saves/:slot`
+- **成功响应 (`200 OK`)**：
+  ```json
+  { "envelope": { "...CloudSaveEnvelope..." }, "revision": "m3k9x_a1b2" }
+  ```
+- **无存档 (`404 Not Found`)**：`{ "envelope": null }`
+
+#### (2) 写入云存档
+- **请求**：`PUT /v1/games/:gameId/saves/:slot`
+  ```json
+  { "envelope": { "...CloudSaveEnvelope..." } }
+  ```
+- **成功响应 (`200 OK`)**：`{ "ok": true, "revision": "m3k9z_c3d4" }`
+- **限流响应 (`429 Too Many Requests`)**：客户端自动识别 `rateLimited: true` 并进入冷却退避。
+- **未鉴权响应 (`401 / 403`)**：客户端识别 `authRequired: true` 并停止重试。
+
+#### (3) 拉取远程配置（Remote Config）
+- **请求**：`GET /v1/games/:gameId/config`
+- **成功响应 (`200 OK`)**：
+  ```json
+  {
+    "config": {
+      "adsEnabled": true,
+      "maintenanceNotice": "",
+      "eventMultiplier": 1.5
+    }
+  }
+  ```
+- **约定保留键**：`adsEnabled`（boolean）直接控制 `sdk.ads` 全局开关，便于渠道过审期间零发版热关闭广告。
+
+#### (4) 提交与查询排行榜
+- **提交**：`POST /v1/games/:gameId/leaderboards/:boardId`
+  ```json
+  { "playerId": "u_001", "nickname": "星猫", "score": 12800, "meta": { "wave": 15 } }
+  ```
+- **查询**：`GET /v1/games/:gameId/leaderboards/:boardId?limit=50&period=permanent`
+  - `period` 取值：`permanent | daily | weekly | monthly`
+  - 响应：
+    ```json
+    {
+      "entries": [
+        { "rank": 1, "playerId": "u_001", "nickname": "星猫", "score": 12800 }
+      ]
+    }
+    ```
+
+#### (5) 批量上报埋点
+- **请求**：`POST /v1/games/:gameId/telemetry`
+  ```json
+  {
+    "events": [
+      {
+        "name": "ad_rewarded",
+        "ts": 1765440000123,
+        "gameId": "cat-blade-brawl",
+        "target": "taptap",
+        "playerId": "u_001",
+        "data": { "scene": "revive", "platform": "taptap" }
+      }
+    ]
+  }
+  ```
+- **响应 (`200 OK`)**：`{ "ok": true, "accepted": 1 }`
+
+---
+
+## 5. 标准内置埋点事件名协议
+
+SDK 自动产生以下标准事件（游戏自定义业务事件建议使用 `<domain>_<action>` 小写下划线命名）：
+
+| 事件名 | 触发时机 | 关键字段 |
+| :--- | :--- | :--- |
+| `sdk_init` | `sdk.init()` 完成 | `platform`, `cloud` |
+| `game_ready` | 调用 `sdk.platform.signalGameReady()` | — |
+| `player_login` | `sdk.player.login()` 完成 | `provider`, `authorized` |
+| `ad_request` | 发起激励视频播放 | `scene`, `platform`, `adUnitId` |
+| `ad_rewarded` | 激励视频完整看完发奖 | `scene`, `platform` |
+| `ad_closed_unrewarded` | 广告中途退出/超时/失败 | `scene`, `platform`, `reason` |
+| `runtime_error` | 全局 `window.error` | `message`, `filename`, `lineno` |
+| `unhandled_rejection` | 全局未捕获 Promise 异常 | `reason` |
+
+---
+
+## 6. 编译期全局常量协议
+
+由 `rgcGameVitePlugin` 自动注入，并在 `src/virtual.d.ts` 中声明类型，可供业务代码做编译期死代码消除：
+
+- `__RGC_GAME_ID__: string`
+- `__RGC_TARGET__: string`（如 `'taptap'`、`'wechat'`、`'web'`）
+- `__RGC_SHELL__: string`（如 `'web'`、`'minigame'`）
+- `__RGC_PLATFORM__: string`（如 `'taptap'`、`'wechat'`）
+- `__RGC_CLOUD__: string`（如 `'taptap-cloud'`、`'composite(taptap-cloud+custom-http)'`）
