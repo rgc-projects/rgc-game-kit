@@ -1,0 +1,104 @@
+{
+  "name": "@rgc/game-kit",
+  "version": "0.1.0",
+  "description": "RGC unified multi-platform game SDK, pluggable cloud providers, pure-logic core primitives, Vite compile-time bundler plugin, and multi-channel packaging CLI.",
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "rgc": "./dist/cli/index.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./sdk": {
+      "types": "./dist/sdk/index.d.ts",
+      "import": "./dist/sdk/index.js"
+    },
+    "./core": {
+      "types": "./dist/core/index.d.ts",
+      "import": "./dist/core/index.js"
+    },
+    "./config": {
+      "types": "./dist/config/index.d.ts",
+      "import": "./dist/config/index.js"
+    },
+    "./adapter/web": {
+      "types": "./dist/adapters/web.d.ts",
+      "import": "./dist/adapters/web.js"
+    },
+    "./adapter/taptap": {
+      "types": "./dist/adapters/taptap.d.ts",
+      "import": "./dist/adapters/taptap.js"
+    },
+    "./adapter/wechat": {
+      "types": "./dist/adapters/wechat.d.ts",
+      "import": "./dist/adapters/wechat.js"
+    },
+    "./adapter/capacitor": {
+      "types": "./dist/adapters/capacitor.d.ts",
+      "import": "./dist/adapters/capacitor.js"
+    },
+    "./cloud/local": {
+      "types": "./dist/clouds/local.d.ts",
+      "import": "./dist/clouds/local.js"
+    },
+    "./cloud/taptap": {
+      "types": "./dist/clouds/taptap.d.ts",
+      "import": "./dist/clouds/taptap.js"
+    },
+    "./cloud/wechat": {
+      "types": "./dist/clouds/wechat.d.ts",
+      "import": "./dist/clouds/wechat.js"
+    },
+    "./cloud/custom": {
+      "types": "./dist/clouds/custom.d.ts",
+      "import": "./dist/clouds/custom.js"
+    },
+    "./cloud/composite": {
+      "types": "./dist/clouds/composite.d.ts",
+      "import": "./dist/clouds/composite.js"
+    },
+    "./vite": {
+      "types": "./dist/vite/index.d.ts",
+      "import": "./dist/vite/index.js"
+    },
+    "./virtual": {
+      "types": "./src/virtual.d.ts"
+    }
+  },
+  "files": [
+    "dist",
+    "src/virtual.d.ts",
+    "templates",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "prepare": "npm run build",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "check": "npm run typecheck && npm run test && npm run build"
+  },
+  "peerDependencies": {
+    "vite": ">=5.0.0"
+  },
+  "peerDependenciesMeta": {
+    "vite": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.3",
+    "vitest": "^2.1.8"
+  },
+  "engines": {
+    "node": ">=18.18.0"
+  }
+}

@@ -1,0 +1,309 @@
+import { AdController } from './AdController.js';
+import {
+  createComplianceNotices,
+  HEALTH_GAME_NOTICE,
+  type ComplianceDocument,
+  type ComplianceNoticeOptions,
+} from './compliance.js';
+import { DualSlotLocalStore, type DualSlotStoreOptions } from './LocalStorageStore.js';
+import { RemoteConfigManager } from './RemoteConfig.js';
+import { SyncCoordinator, type SyncCoordinatorOptions } from './SyncCoordinator.js';
+import { TelemetryClient } from './TelemetryClient.js';
+import type {
+  GameSdkOptions,
+  HapticLevel,
+  ICloudProvider,
+  IPlatformAdapter,
+  LeaderboardEntry,
+  LeaderboardMode,
+  PlatformLifecycleHandlers,
+  PlayerIdentity,
+  SafeInsets,
+  SharePayload,
+} from './types.js';
+
+/**
+ * Unified facade for RGC games.
+ * Gameplay & UI code interact ONLY with `sdk.*`, staying 100% decoupled from
+ * TapTap, WeChat, Capacitor, Web, or any specific Cloud provider.
+ */
+export class RgcGameSdk {
+  readonly gameId: string;
+  readonly displayName: string;
+  readonly targetName: string;
+
+  private readonly platformAdapter: IPlatformAdapter;
+  private readonly cloudProvider: ICloudProvider;
+  private initialized = false;
+  private currentPlayer: PlayerIdentity;
+  private unbindLifecycle: (() => void) | null = null;
+  private readonly pauseListeners = new Set<() => void>();
+  private readonly resumeListeners = new Set<() => void>();
+  private readonly backListeners = new Set<() => boolean>();
+
+  readonly ads: AdController;
+  readonly config: RemoteConfigManager;
+  readonly telemetry: TelemetryClient;
+
+  readonly platform: {
+    readonly id: IPlatformAdapter['id'];
+    readonly displayName: string;
+    readonly cloudProviderId: ICloudProvider['id'];
+    getLanguage: () => string;
+    isTouchDevice: () => boolean;
+    getSafeInsets: () => SafeInsets;
+    vibrate: (level?: HapticLevel) => void;
+    showToast: (message: string, durationMs?: number) => void;
+    signalGameReady: () => void;
+    onPause: (cb: () => void) => () => void;
+    onResume: (cb: () => void) => () => void;
+    onBackButton: (cb: () => boolean) => () => void;
+    bindLifecycle: (handlers: PlatformLifecycleHandlers) => () => void;
+    exitApp: () => void;
+  };
+
+  readonly player: {
+    readonly current: PlayerIdentity;
+    login: () => Promise<PlayerIdentity>;
+  };
+
+  readonly storage: {
+    createLocalStore: <T>(
+      options: Omit<DualSlotStoreOptions<T>, 'storageKey'> & { storageKey?: string },
+    ) => DualSlotLocalStore<T>;
+    createCloudSync: <T>(
+      options: Omit<SyncCoordinatorOptions<T>, 'gameId' | 'cloud'>,
+    ) => SyncCoordinator<T>;
+  };
+
+  readonly leaderboard: {
+    readonly mode: LeaderboardMode;
+    submit: (boardId: string, score: number, meta?: Record<string, unknown>) => Promise<boolean>;
+    getEntries: (
+      boardId: string,
+      options?: { limit?: number; period?: 'permanent' | 'daily' | 'weekly' | 'monthly' },
+    ) => Promise<LeaderboardEntry[]>;
+  };
+
+  readonly share: {
+    invite: (payload: SharePayload) => Promise<boolean>;
+  };
+
+  readonly compliance: {
+    readonly healthNotice: string;
+    createNotices: (
+      options: Omit<ComplianceNoticeOptions, 'gameTitle'> & { gameTitle?: string },
+    ) => ComplianceDocument;
+  };
+
+  constructor(options: GameSdkOptions) {
+    this.gameId = options.gameId;
+    this.displayName = options.displayName ?? options.gameId;
+    this.targetName = options.targetName ?? options.platform.id;
+    this.platformAdapter = options.platform;
+    this.cloudProvider = options.cloud;
+
+    this.currentPlayer = {
+      id: `guest_${this.gameId}`,
+      nickname: 'Guest',
+      provider: 'guest',
+      isAuthorized: false,
+    };
+
+    this.config = new RemoteConfigManager(
+      this.gameId,
+      this.cloudProvider,
+      options.defaultRemoteConfig,
+    );
+
+    this.telemetry = new TelemetryClient({
+      gameId: this.gameId,
+      targetName: this.targetName,
+      cloud: this.cloudProvider,
+      getPlayerId: () => this.currentPlayer.id,
+    });
+
+    this.ads = new AdController(this.platformAdapter, {
+      units: options.ads,
+      minIntervalMs: options.adMinIntervalMs ?? 450,
+      isAdsEnabled: () => this.config.getBoolean('adsEnabled', true),
+      onEvent: (name, data) => this.telemetry.track(name, data),
+    });
+
+    const self = this;
+
+    this.platform = {
+      get id() {
+        return self.platformAdapter.id;
+      },
+      get displayName() {
+        return self.platformAdapter.displayName;
+      },
+      get cloudProviderId() {
+        return self.cloudProvider.id;
+      },
+      getLanguage: () => self.platformAdapter.getLanguage(),
+      isTouchDevice: () => self.platformAdapter.isTouchDevice(),
+      getSafeInsets: () => self.platformAdapter.getSafeInsets(),
+      vibrate: (level: HapticLevel = 'light') => self.platformAdapter.vibrate(level),
+      showToast: (message: string, durationMs?: number) =>
+        self.platformAdapter.showToast(message, durationMs),
+      signalGameReady: () => {
+        self.platformAdapter.signalGameReady();
+        self.telemetry.track('game_ready');
+      },
+      onPause: (cb: () => void) => {
+        self.pauseListeners.add(cb);
+        return () => self.pauseListeners.delete(cb);
+      },
+      onResume: (cb: () => void) => {
+        self.resumeListeners.add(cb);
+        return () => self.resumeListeners.delete(cb);
+      },
+      onBackButton: (cb: () => boolean) => {
+        self.backListeners.add(cb);
+        return () => self.backListeners.delete(cb);
+      },
+      bindLifecycle: (handlers: PlatformLifecycleHandlers) => {
+        const unsubs: Array<() => void> = [];
+        if (handlers.onPause) unsubs.push(self.platform.onPause(handlers.onPause));
+        if (handlers.onResume) unsubs.push(self.platform.onResume(handlers.onResume));
+        if (handlers.onBackButton) unsubs.push(self.platform.onBackButton(handlers.onBackButton));
+        return () => {
+          for (const fn of unsubs) fn();
+        };
+      },
+      exitApp: () => self.platformAdapter.exitApp(),
+    };
+
+    this.player = {
+      get current() {
+        return self.currentPlayer;
+      },
+      login: async () => {
+        const identity = await self.platformAdapter.login();
+        self.currentPlayer = identity;
+        self.telemetry.track('player_login', {
+          provider: identity.provider,
+          authorized: identity.isAuthorized,
+        });
+        return identity;
+      },
+    };
+
+    this.storage = {
+      createLocalStore: <T>(
+        storeOptions: Omit<DualSlotStoreOptions<T>, 'storageKey'> & { storageKey?: string },
+      ) =>
+        new DualSlotLocalStore<T>({
+          ...storeOptions,
+          storageKey: storeOptions.storageKey ?? `rgc_${self.gameId}_save`,
+        }),
+      createCloudSync: <T>(
+        syncOptions: Omit<SyncCoordinatorOptions<T>, 'gameId' | 'cloud'>,
+      ) =>
+        new SyncCoordinator<T>({
+          autoUploadCooldownMs: options.cloudAutoUploadCooldownMs,
+          ...syncOptions,
+          gameId: self.gameId,
+          cloud: self.cloudProvider,
+        }),
+    };
+
+    this.leaderboard = {
+      get mode() {
+        return self.cloudProvider.leaderboard?.mode ?? 'not_available';
+      },
+      submit: async (boardId: string, score: number, meta?: Record<string, unknown>) => {
+        if (!self.cloudProvider.leaderboard) return false;
+        try {
+          return await self.cloudProvider.leaderboard.submit(boardId, score, meta);
+        } catch {
+          return false;
+        }
+      },
+      getEntries: async (
+        boardId: string,
+        opts?: { limit?: number; period?: 'permanent' | 'daily' | 'weekly' | 'monthly' },
+      ) => {
+        if (!self.cloudProvider.leaderboard) return [];
+        try {
+          return await self.cloudProvider.leaderboard.getEntries(boardId, opts);
+        } catch {
+          return [];
+        }
+      },
+    };
+
+    this.share = {
+      invite: (payload: SharePayload) => self.platformAdapter.share(payload),
+    };
+
+    this.compliance = {
+      healthNotice: HEALTH_GAME_NOTICE,
+      createNotices: (noticeOptions) =>
+        createComplianceNotices({
+          ...noticeOptions,
+          gameTitle: noticeOptions.gameTitle ?? self.displayName,
+        }),
+    };
+  }
+
+  /** Idempotent SDK initialization. Safe to call multiple times. */
+  async init(options: { autoLogin?: boolean; installCrashHandlers?: boolean } = {}): Promise<void> {
+    if (this.initialized) return;
+    this.initialized = true;
+
+    await this.platformAdapter.init();
+    await this.cloudProvider.init({
+      gameId: this.gameId,
+      platformId: this.platformAdapter.id,
+      getPlayer: () => this.currentPlayer,
+    });
+
+    if (options.installCrashHandlers !== false) {
+      this.telemetry.installGlobalHandlers();
+    }
+
+    this.unbindLifecycle = this.platformAdapter.bindLifecycle({
+      onPause: () => {
+        void this.telemetry.flush();
+        for (const cb of this.pauseListeners) cb();
+      },
+      onResume: () => {
+        this.ads.handleAppResume();
+        for (const cb of this.resumeListeners) cb();
+      },
+      onBackButton: () => {
+        const list = [...this.backListeners];
+        for (let i = list.length - 1; i >= 0; i--) {
+          if (list[i]!()) return true;
+        }
+        return false;
+      },
+    });
+
+    if (options.autoLogin) {
+      await this.player.login();
+    }
+
+    void this.config.refresh();
+    this.telemetry.track('sdk_init', {
+      platform: this.platformAdapter.id,
+      cloud: this.cloudProvider.id,
+    });
+  }
+
+  dispose(): void {
+    this.unbindLifecycle?.();
+    this.unbindLifecycle = null;
+    this.pauseListeners.clear();
+    this.resumeListeners.clear();
+    this.backListeners.clear();
+    this.initialized = false;
+  }
+}
+
+export function createGameSdk(options: GameSdkOptions): RgcGameSdk {
+  return new RgcGameSdk(options);
+}

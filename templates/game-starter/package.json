@@ -1,0 +1,27 @@
+{
+  "name": "__GAME_ID__",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "rgc dev --target web",
+    "build": "tsc --noEmit && rgc build --target web",
+    "build:taptap": "tsc --noEmit && rgc build --target taptap",
+    "build:wechat": "tsc --noEmit && rgc build --target wechat",
+    "pack:taptap": "tsc --noEmit && rgc pack --target taptap",
+    "pack:wechat": "tsc --noEmit && rgc pack --target wechat",
+    "pack:android": "tsc --noEmit && rgc pack --target android",
+    "doctor": "rgc doctor",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "check": "npm run typecheck && npm run test && npm run build"
+  },
+  "dependencies": {
+    "@rgc/game-kit": "__KIT_DEP__"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2",
+    "vite": "^6.0.3",
+    "vitest": "^2.1.8"
+  }
+}

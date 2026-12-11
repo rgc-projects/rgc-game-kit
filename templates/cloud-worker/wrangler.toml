@@ -1,0 +1,12 @@
+name = "rgc-cloud-service"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+
+# Create KV namespaces with `npx wrangler kv namespace create RGC_DATA` and paste IDs below:
+# [[kv_namespaces]]
+# binding = "RGC_DATA"
+# id = "REPLACE_WITH_KV_ID"
+
+[vars]
+# Optional static key checked against `X-RGC-Key` header (leave empty to allow public clients)
+API_KEY = ""
