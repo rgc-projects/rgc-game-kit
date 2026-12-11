@@ -248,13 +248,17 @@ export class MiniGameRewardedDriver {
       };
 
       const onClose = (res?: { isEnded?: boolean }) => {
+        if (callbacks?.isAborted?.()) {
+          finish(false, 'timeout');
+          return;
+        }
         const ended = res === undefined || res.isEnded !== false;
         finish(ended, ended ? 'none' : 'incomplete');
       };
 
       const onError = () => {
         // Ignore error fired during first cold show() when we are about to retry load() -> show()
-        if (isRetrying) return;
+        if (isRetrying || callbacks?.isAborted?.()) return;
         finish(false, 'error');
       };
 
@@ -262,18 +266,45 @@ export class MiniGameRewardedDriver {
       ad.onError(onError);
 
       isRetrying = true;
-      void Promise.resolve(ad.show())
+      let initialShow: Promise<void>;
+      try {
+        initialShow = Promise.resolve(ad.show());
+      } catch (err) {
+        initialShow = Promise.reject(err);
+      }
+      void initialShow
         .then(() => {
           isRetrying = false;
+          if (callbacks?.isAborted?.()) {
+            finish(false, 'timeout');
+            return;
+          }
           callbacks?.onShowing?.();
         })
         .catch(() => {
-          void Promise.resolve(ad.load())
+          if (callbacks?.isAborted?.()) {
+            isRetrying = false;
+            finish(false, 'timeout');
+            return;
+          }
+          let loadPromise: Promise<void>;
+          try {
+            loadPromise = Promise.resolve(ad.load());
+          } catch (err) {
+            loadPromise = Promise.reject(err);
+          }
+          void loadPromise
             .then(() => {
+              if (callbacks?.isAborted?.()) {
+                isRetrying = false;
+                finish(false, 'timeout');
+                return;
+              }
               isRetrying = false;
               return ad.show();
             })
             .then(() => {
+              if (settled || callbacks?.isAborted?.()) return;
               callbacks?.onShowing?.();
             })
             .catch(() => {

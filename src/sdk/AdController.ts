@@ -255,6 +255,7 @@ export class AdController {
       };
 
       const callbacks = {
+        isAborted: () => settled,
         onShowing: () => {
           if (settled) return;
           this.state = 'showing';

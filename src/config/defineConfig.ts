@@ -81,6 +81,7 @@ export function resolveTargetConfig(config: RgcGameConfig, requestedTarget?: str
       requireRelativeBase: target.gate?.requireRelativeBase ?? defaultRelative,
       extraForbiddenTokens: target.gate?.extraForbiddenTokens ?? [],
       excludeDirs: target.gate?.excludeDirs ?? (target.platform === 'taptap' ? ['official'] : []),
+      zipFileName: target.gate?.zipFileName ?? '',
     },
     entry: target.entry ?? config.shells?.[shell],
   };

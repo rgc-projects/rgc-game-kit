@@ -54,6 +54,8 @@ export interface AdHooks {
 
 export interface RewardedAdPlayCallbacks {
   onShowing?: () => void;
+  /** Returns true once AdController has aborted (e.g. timeout), preventing late ghost show() calls. */
+  isAborted?: () => boolean;
 }
 
 export interface SharePayload {

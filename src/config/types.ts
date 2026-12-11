@@ -68,6 +68,8 @@ export interface BundleGateConfig {
   extraForbiddenTokens?: string[];
   /** Directories stripped from dist/ when packaging this target (e.g. ['official']). */
   excludeDirs?: string[];
+  /** Optional custom output ZIP filename for H5 targets (defaults to `<gameId>-<target>-h5.zip`). */
+  zipFileName?: string;
 }
 
 export interface RgcTargetConfig {

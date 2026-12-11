@@ -58,7 +58,8 @@ export function packTargetOutput(rootDir: string, distDir: string, target: Resol
     const stagingRoot = path.join(releasesDir, `.staging-${target.targetName}`);
     const folderName = target.gameId;
     const stagedGameDir = path.join(stagingRoot, folderName);
-    const outZip = path.join(releasesDir, `${target.gameId}-${target.targetName}-h5.zip`);
+    const zipName = target.gate.zipFileName || `${target.gameId}-${target.targetName}-h5.zip`;
+    const outZip = path.join(releasesDir, zipName);
 
     fs.rmSync(stagingRoot, { recursive: true, force: true });
     fs.mkdirSync(stagedGameDir, { recursive: true });

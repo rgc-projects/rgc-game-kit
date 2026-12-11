@@ -166,11 +166,20 @@ function invokeTapAsync<T = Record<string, unknown>>(
       const maybePromise = fn({
         ...opts,
         success: (res: unknown) => done(true, res),
-        fail: (err: unknown) => done(false, err),
+        fail: (err: unknown, extraMsg?: unknown) => {
+          if (extraMsg !== undefined && (typeof err === 'number' || typeof err === 'string')) {
+            done(false, `[${err}] ${String(extraMsg)}`);
+          } else {
+            done(false, err);
+          }
+        },
       });
       if (maybePromise && typeof (maybePromise as Promise<unknown>).then === 'function') {
         (maybePromise as Promise<unknown>).then(
-          (res) => done(true, res),
+          (res) => {
+            // Native TapTap bridges may return Promise.resolve(undefined) before invoking opts.success(res)
+            if (res !== undefined) done(true, res);
+          },
           (err) => done(false, err),
         );
       }

@@ -1,4 +1,4 @@
-import { AdController } from './AdController.js';
+import { AdController, type AdControllerOptions } from './AdController.js';
 import {
   createComplianceNotices,
   HEALTH_GAME_NOTICE,
@@ -291,6 +291,15 @@ export class RgcGameSdk {
     this.telemetry.track('sdk_init', {
       platform: this.platformAdapter.id,
       cloud: this.cloudProvider.id,
+    });
+  }
+
+  /** Creates an isolated AdController bound to the active compile-time platform adapter. */
+  createAdController(options: AdControllerOptions = {}): AdController {
+    return new AdController(this.platformAdapter, {
+      isAdsEnabled: () => this.config.getBoolean('adsEnabled', true),
+      onEvent: (name, data) => this.telemetry.track(name, data),
+      ...options,
     });
   }
 

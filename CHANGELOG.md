@@ -8,9 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `RgcGameSdk.createAdController()` helper for isolated per-controller ad state machines bound to the active compile-time platform adapter.
+- `BundleGateConfig.zipFileName` custom H5 ZIP naming option and filename scanning for `extraForbiddenTokens`.
 - Complete enterprise engineering documentation suite (`AGENTS.md`, `LICENSE`, `CHANGELOG.md`, `docs/ARCHITECTURE.md`, `docs/PROTOCOLS.md`, `docs/DEVELOPMENT_GUIDE.md`, `docs/TESTING_AND_QA.md`, `docs/HANDOFF.md`, `docs/COMPLIANCE_AND_SECURITY.md`).
 - GitHub Actions CI workflow (`.github/workflows/ci.yml`) enforcing typecheck, unit tests, and build on push/PR.
 - Starter template `AGENTS.md` automatically provisioned by `rgc init`.
+
+### Fixed
+- Backported `cat-blade-brawl` V1.52 safeguards: `isAborted` late-ghost-`show()` prevention in `AdController` / `MiniGameRewardedDriver`, and `Promise.resolve(undefined)` native TapTap bridge tolerance in `TapTapCloudProvider`.
 
 ## [0.1.0] - 2026-12-11
 

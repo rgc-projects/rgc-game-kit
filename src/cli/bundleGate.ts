@@ -90,6 +90,11 @@ export function runBundleGate(distDir: string, target: ResolvedRgcTarget): Bundl
     if (/DevVfxLab|DevBalanceLab|DevAudioProfiles|pixelfx/i.test(f.rel)) {
       violations.push(`Forbidden DEV asset emitted in dist/: ${f.rel}`);
     }
+    for (const token of target.gate.extraForbiddenTokens) {
+      if (f.rel.toLowerCase().includes(token.toLowerCase())) {
+        violations.push(`Forbidden asset "${token}" emitted in dist/: ${f.rel}`);
+      }
+    }
 
     if (/\.(js|mjs|css|html)$/i.test(f.rel)) {
       const text = fs.readFileSync(f.full, 'utf8');
