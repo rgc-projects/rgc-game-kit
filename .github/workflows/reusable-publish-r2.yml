@@ -1,0 +1,78 @@
+name: Reusable Publish Web Game to Cloudflare R2
+
+on:
+  workflow_call:
+    inputs:
+      game_id:
+        description: 'Unique gameId matching R2 path games/<gameId>/'
+        required: true
+        type: string
+      build_script:
+        description: 'npm script name to build the web bundle (e.g. build or build:web)'
+        required: false
+        default: 'build'
+        type: string
+      dist_dir:
+        description: 'Output directory to sync to R2'
+        required: false
+        default: 'dist'
+        type: string
+      r2_bucket:
+        description: 'Shared Cloudflare R2 bucket name'
+        required: false
+        default: 'rgc-games'
+        type: string
+    secrets:
+      R2_ACCOUNT_ID:
+        required: true
+      R2_ACCESS_KEY_ID:
+        required: true
+      R2_SECRET_ACCESS_KEY:
+        required: true
+
+jobs:
+  build-and-sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout game repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build web bundle with RGC gate
+        run: npm run ${{ inputs.build_script }}
+
+      - name: Sync immutable hashed assets to R2
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+        run: |
+          ENDPOINT="https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com"
+          if [ -d "${{ inputs.dist_dir }}/assets" ]; then
+            aws s3 sync "${{ inputs.dist_dir }}/assets" "s3://${{ inputs.r2_bucket }}/games/${{ inputs.game_id }}/assets" \
+              --endpoint-url "$ENDPOINT" \
+              --delete \
+              --cache-control "public, max-age=31536000, immutable"
+          fi
+
+      - name: Sync root files (HTML/JSON/media) to R2
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+        run: |
+          ENDPOINT="https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com"
+          aws s3 sync "${{ inputs.dist_dir }}" "s3://${{ inputs.r2_bucket }}/games/${{ inputs.game_id }}" \
+            --endpoint-url "$ENDPOINT" \
+            --exclude "assets/*" \
+            --exclude "official/*" \
+            --delete \
+            --cache-control "public, max-age=60, must-revalidate"
