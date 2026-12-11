@@ -24,11 +24,11 @@ on:
         type: string
     secrets:
       R2_ACCOUNT_ID:
-        required: true
+        required: false
       R2_ACCESS_KEY_ID:
-        required: true
+        required: false
       R2_SECRET_ACCESS_KEY:
-        required: true
+        required: false
 
 jobs:
   build-and-sync:
@@ -49,13 +49,20 @@ jobs:
       - name: Build web bundle with RGC gate
         run: npm run ${{ inputs.build_script }}
 
-      - name: Sync immutable hashed assets to R2
+      - name: Sync built bundle to Cloudflare R2
         env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           AWS_DEFAULT_REGION: auto
         run: |
-          ENDPOINT="https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com"
+          if [ -z "$R2_ACCOUNT_ID" ] || [ -z "$AWS_ACCESS_KEY_ID" ] || [ -z "$AWS_SECRET_ACCESS_KEY" ]; then
+            echo "⚠️ R2 secrets (R2_ACCOUNT_ID / R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY) are not configured yet."
+            echo "✅ Build & RGC bundle gate succeeded; skipping R2 upload until org secrets are added."
+            exit 0
+          fi
+
+          ENDPOINT="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
           if [ -d "${{ inputs.dist_dir }}/assets" ]; then
             aws s3 sync "${{ inputs.dist_dir }}/assets" "s3://${{ inputs.r2_bucket }}/games/${{ inputs.game_id }}/assets" \
               --endpoint-url "$ENDPOINT" \
@@ -63,16 +70,11 @@ jobs:
               --cache-control "public, max-age=31536000, immutable"
           fi
 
-      - name: Sync root files (HTML/JSON/media) to R2
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          AWS_DEFAULT_REGION: auto
-        run: |
-          ENDPOINT="https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com"
           aws s3 sync "${{ inputs.dist_dir }}" "s3://${{ inputs.r2_bucket }}/games/${{ inputs.game_id }}" \
             --endpoint-url "$ENDPOINT" \
             --exclude "assets/*" \
             --exclude "official/*" \
             --delete \
             --cache-control "public, max-age=60, must-revalidate"
+
+          echo "🚀 Published https://${{ inputs.game_id }}.gcrdev.top/ and https://gcrdev.top/games/${{ inputs.game_id }}/"

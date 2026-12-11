@@ -1,0 +1,17 @@
+name: Publish to RGC Portal R2
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  publish:
+    uses: rgc-projects/rgc-game-kit/.github/workflows/reusable-publish-r2.yml@main
+    with:
+      game_id: __GAME_ID__
+      build_script: build
+    secrets:
+      R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
