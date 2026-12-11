@@ -21,13 +21,16 @@
 
 截至 2026-12-11，`E:\AI\google` 下 8 个现有游戏仓库与本底座的关系如下：
 
-| 游戏仓库 | 当前状态 | 接入建议与备注 |
+| 游戏仓库 | 当前状态 | 接入与实测摘要 |
 | :--- | :--- | :--- |
-| **`taba-squishy-lab`** | **已合入 `main` 并推送**（commit `33f1084`） | 跑通 `doctor / typecheck / 7/7 test / web build / taptap pack`（314 KB ZIP，0 跨端泄露） |
-| **`cat-blade-brawl`** | **已合入 `main` 并推送** | `src/core/`、`src/render/`、`ProgressStore` 与 `CloudSaveService` 78 字段合并零改动；跑通 **106/106 单测**、`build:web`、`pack:h5`（5673 KB POSIX-ZIP，0 `official/` / 0 跨端 / 0 DEV 残留）与浏览器实拍验收 |
-| **`mozhen-word-td`** | 待按需接入（原项目保留） | 已有 `src/platform/IAdService.ts` 分层，迁移成本极低（约 15~30 分钟） |
-| **`neon-apex`** | 待按需接入（原项目保留） | 其 Capacitor 7 原生沉浸/返回键/震动经验已沉淀进 `adapter/capacitor`；下次发安卓包时顺手接入 |
-| **`starblade-survivors` / `azure-horizon` / `starlight-story` / `chrono-hop`** | 原样保留（不强迁） | 早期/原型或非 Vite 项目，遵循「谁要发新版本/上新渠道才迁谁」原则 |
+| **`cat-blade-brawl`** | **已接入 `v0.1.1` 并推送 `main`** | 净删 290 行重复代码；106/106 单测、`build:web`（6.83 MB）、`pack:h5`（5673 KB ZIP）与浏览器实拍全过 |
+| **`taba-squishy-lab`** | **已接入 `v0.1.1` 并推送 `main`** | 7/7 单测、`build`（0.77 MB）、`pack:taptap`（314 KB ZIP）全过，无损继承老存档 Key |
+| **`mozhen-word-td`** | **已接入 `v0.1.1`（本地 `main` 已提交）** | 8/8 单测、`build:web`（0.08 MB）、`pack:taptap`（31.24 KB ZIP）全过 |
+| **`neon-apex`** | **已接入 `v0.1.1`（本地验证通过，保留原有未提交 WIP）** | `doctor`、`build`（7.41 MB）、`build:taptap`（7.42 MB）全过，未动原有未提交玩法改动 |
+| **`starlight-story`** | **已接入 `v0.1.1` 并推送 `main`** | `doctor`、`build`（0.20 MB）、`pack:taptap`（71.74 KB ZIP）全过 |
+| **`chrono-hop`** | **已接入 `v0.1.1` 并推送 `main`** | 保留原 Cloudflare Workers `public/` 直出兼容；新增 `build`（0.13 MB）与 `pack:taptap`（42.50 KB ZIP）全过 |
+| **`starblade-survivors`** | **已接入 `v0.1.1`（本地 `main` 已提交）** | 保留原 `server.js` 零依赖模式；新增 Vite + `rgc` 多端打包，`build:web`（1.07 MB）与 `pack:taptap`（943.48 KB ZIP）全过 |
+| **`azure-horizon`** | **已接入 `v0.1.1`（本地非 Git 目录验证通过）** | `doctor`、`build`（41.88 MB / 50 MB）、`build:taptap` 全过 |
 | **所有未来新游戏** | **默认基于 `@rgc/game-kit` 启动** | 直接运行 `rgc init <dir>` 开坑，享受完整 1 核多壳、多云切换与打包门禁 |
 
 ---
