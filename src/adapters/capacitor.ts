@@ -11,10 +11,44 @@ import type {
   SharePayload,
 } from '../sdk/types.js';
 
-interface CapacitorPluginRegistry {
+export interface TapAccount {
+  configured?: boolean;
+  loggedIn: boolean;
+  cancelled?: boolean;
+  openId?: string;
+  unionId?: string;
+  name?: string;
+  avatar?: string;
+}
+
+export interface TapArchive {
+  uuid: string;
+  fileId: string;
+  name: string;
+  modifiedTime: number;
+  createdTime?: number;
+  summary?: string;
+}
+
+export interface TapSdkPlugin {
+  isConfigured(): Promise<{ configured: boolean }>;
+  getCurrentAccount(): Promise<TapAccount>;
+  login(): Promise<TapAccount>;
+  logout(): Promise<{ loggedIn: false }>;
+  getArchiveList(): Promise<{ archives: TapArchive[] }>;
+  getArchiveData(options: { uuid: string; fileId: string }): Promise<{ dataBase64: string }>;
+  saveArchive(options: {
+    uuid?: string; name: string; summary: string; extra: string; playtime: number; dataBase64: string;
+  }): Promise<Pick<TapArchive, 'uuid' | 'fileId' | 'modifiedTime'>>;
+  deleteArchive(options: { uuid: string }): Promise<void>;
+  addListener?(event: 'cloudSaveStatus', cb: (event: { code: number }) => void): Promise<{ remove(): void }>;
+}
+
+export interface CapacitorPluginRegistry {
   isNativePlatform?(): boolean;
   getPlatform?(): string;
   Plugins?: {
+    TapSdk?: TapSdkPlugin;
     App?: {
       addListener?(event: string, cb: (payload: Record<string, unknown>) => void): Promise<{ remove?: () => void }>;
       minimizeApp?(): Promise<void>;
@@ -44,6 +78,7 @@ interface CapacitorPluginRegistry {
 }
 
 export interface CapacitorAdapterOptions {
+  tapSdk?: TapSdkPlugin;
   orientation?: ScreenOrientationMode;
   immersiveFullscreen?: boolean;
   /** Optional custom native ad bridge override (e.g. AdMob / TopOn / TapSDK Android plugin). */
@@ -68,8 +103,10 @@ export class CapacitorPlatformAdapter implements IPlatformAdapter {
   private readonly immersiveFullscreen: boolean;
   private readonly nativeAdBridge?: CapacitorAdapterOptions['nativeAdBridge'];
   private lastVibrateMs = 0;
+  private readonly tapSdk?: TapSdkPlugin;
 
   constructor(options: CapacitorAdapterOptions = {}) {
+    this.tapSdk = options.tapSdk;
     this.orientation = options.orientation ?? 'landscape';
     this.immersiveFullscreen = options.immersiveFullscreen ?? true;
     this.nativeAdBridge = options.nativeAdBridge;
@@ -157,7 +194,23 @@ export class CapacitorPlatformAdapter implements IPlatformAdapter {
     // No-op
   }
 
-  async login(): Promise<PlayerIdentity> {
+  async logout(): Promise<void> {
+    const tap = this.tapSdk ?? this.getCap()?.Plugins?.TapSdk;
+    if (tap && (await tap.isConfigured()).configured) await tap.logout();
+  }
+
+  async login(options: { interactive?: boolean } = {}): Promise<PlayerIdentity> {
+    const tap = this.tapSdk ?? this.getCap()?.Plugins?.TapSdk;
+    if (tap && (await tap.isConfigured()).configured) {
+      let account = await tap.getCurrentAccount();
+      if (!account.loggedIn && options.interactive) account = await tap.login();
+      if (account.loggedIn && account.openId) {
+        return {
+          id: account.openId, nickname: account.name || 'Player', avatarUrl: account.avatar,
+          provider: 'taptap', isAuthorized: true,
+        };
+      }
+    }
     const platformName = this.getCap()?.getPlatform?.() ?? 'android';
     let id = '';
     try {

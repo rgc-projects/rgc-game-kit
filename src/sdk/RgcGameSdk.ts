@@ -64,7 +64,8 @@ export class RgcGameSdk {
 
   readonly player: {
     readonly current: PlayerIdentity;
-    login: () => Promise<PlayerIdentity>;
+    login: (options?: { interactive?: boolean }) => Promise<PlayerIdentity>;
+    logout: () => Promise<void>;
   };
 
   readonly storage: {
@@ -180,14 +181,18 @@ export class RgcGameSdk {
       get current() {
         return self.currentPlayer;
       },
-      login: async () => {
-        const identity = await self.platformAdapter.login();
+      login: async (options) => {
+        const identity = await self.platformAdapter.login(options);
         self.currentPlayer = identity;
         self.telemetry.track('player_login', {
           provider: identity.provider,
           authorized: identity.isAuthorized,
         });
         return identity;
+      },
+      logout: async () => {
+        await self.platformAdapter.logout?.();
+        self.currentPlayer = { id: 'guest', nickname: 'Player', provider: 'guest', isAuthorized: false };
       },
     };
 

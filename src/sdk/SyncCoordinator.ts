@@ -145,6 +145,7 @@ export class SyncCoordinator<T> {
   async pullAndMerge(): Promise<boolean> {
     if (!this.isSupported() || !this.cloud.save) return false;
     if (this.inFlight) return this.inFlight;
+    if (this.now() < this.backoffUntilMs) return false;
 
     const run = (async (): Promise<boolean> => {
       this.status = 'syncing';
@@ -153,6 +154,14 @@ export class SyncCoordinator<T> {
 
       try {
         const pullRes = await this.cloud.save!.pull<T>(this.slot);
+        if (pullRes.authRequired || pullRes.rateLimited || pullRes.error) {
+          this.initialPullCompleted = false;
+          this.status = pullRes.authRequired ? 'auth-required' : pullRes.rateLimited ? 'pending' : 'error';
+          this.lastError = pullRes.error ?? 'Cloud pull failed';
+          if (pullRes.rateLimited) this.backoff(pullRes.retryAfterMs);
+          this.notify();
+          return false;
+        }
         const cloudEnv = pullRes.envelope === null ? null : this.hooks.validateRemote
           ? this.hooks.validateRemote(pullRes.envelope) : pullRes.envelope;
         this.lastKnownRevision = pullRes.revision ?? cloudEnv?.revision;
@@ -237,6 +246,7 @@ export class SyncCoordinator<T> {
   async push(options: { manual?: boolean; force?: boolean } = {}): Promise<boolean> {
     if (!this.isSupported() || !this.cloud.save) return false;
     if (this.inFlight) return this.inFlight;
+    if (this.status === 'auth-required' || this.now() < this.backoffUntilMs) return false;
 
     let localData: T;
     try {
@@ -256,11 +266,6 @@ export class SyncCoordinator<T> {
 
     const nowMs = this.now();
     if (!options.force) {
-      if (nowMs < this.backoffUntilMs) {
-        this.status = 'pending';
-        this.notify();
-        return false;
-      }
       const cooldown = options.manual ? this.manualUploadCooldownMs : this.autoUploadCooldownMs;
       if (this.lastUploadAttemptAtMs > 0 && nowMs - this.lastUploadAttemptAtMs < cooldown) {
         this.status = 'pending';
@@ -303,12 +308,16 @@ export class SyncCoordinator<T> {
       }
 
       this.hasDirtyChanges = true;
-      if (res.conflict) {
+      if (res.authRequired) {
+        this.initialPullCompleted = false;
+        this.status = 'auth-required';
+        this.lastError = res.error ?? 'Login required';
+      } else if (res.conflict) {
         this.initialPullCompleted = false;
         this.status = 'pending';
         this.lastError = res.error ?? 'Revision conflict';
       } else if (res.rateLimited) {
-        this.backoffUntilMs = this.now() + Math.max(this.autoUploadCooldownMs, 70_000, res.retryAfterMs ?? 0);
+        this.backoff(res.retryAfterMs);
         this.status = 'pending';
         this.lastError = res.error ?? '云存档同步冷却中，稍后自动重试';
       } else {
@@ -324,6 +333,10 @@ export class SyncCoordinator<T> {
       this.notify();
       return false;
     }
+  }
+
+  private backoff(retryAfterMs = 70_000): void {
+    this.backoffUntilMs = this.now() + Math.max(this.autoUploadCooldownMs, retryAfterMs);
   }
 
   private buildEnvelope(data: T): CloudSaveEnvelope<T> {

@@ -1,8 +1,10 @@
 # Changelog
 
-## [Unreleased]
+## [0.1.2] - 2026-12-16
 
-- Optional domain merge, remote validation and local generation hooks. Retain pending edits during upload, require a new pull after conflicts and honor provider retry hints.
+### Added
+- Optional domain `merge`, `validateRemote`, and `localGeneration` hooks on `SyncCoordinator` (retains pending edits during upload, requires fresh pull after conflicts, and honors provider `retryAfterMs` hints).
+- Capacitor native `TapSdk` plugin bridge in `CapacitorPlatformAdapter` (`login({ interactive })`, `logout()`) and `TapTapCloudProvider` (native archive list/read/create/update plus `400001` rate-limit backoff and `300001` auth-required handling).
 
 All notable changes to `@rgc/game-kit` will be documented in this file.
 

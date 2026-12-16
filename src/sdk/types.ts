@@ -17,6 +17,7 @@ export interface PlayerIdentity {
   id: string;
   nickname: string;
   avatar?: string;
+  avatarUrl?: string;
   provider: PlatformId | 'guest';
   isAuthorized: boolean;
   /** Optional platform login code/token used to exchange for a custom backend session. */
@@ -87,7 +88,8 @@ export interface IPlatformAdapter {
   showToast(message: string, durationMs?: number): void;
   signalGameReady(): void;
 
-  login(): Promise<PlayerIdentity>;
+  login(options?: { interactive?: boolean }): Promise<PlayerIdentity>;
+  logout?(): Promise<void>;
   bindLifecycle(handlers: PlatformLifecycleHandlers): () => void;
   share(payload: SharePayload): Promise<boolean>;
   exitApp(): void;
@@ -122,6 +124,11 @@ export interface CloudSaveEnvelope<T = unknown> {
 
 export interface CloudPullResult<T = unknown> {
   envelope: CloudSaveEnvelope<T> | null;
+  /** A failed pull must never be treated as a verified empty slot. */
+  error?: string;
+  authRequired?: boolean;
+  rateLimited?: boolean;
+  retryAfterMs?: number;
   revision?: string;
   summary?: string;
 }
@@ -195,7 +202,7 @@ export interface ICloudProvider {
   };
 }
 
-export type CloudSyncStatus = 'unsupported' | 'idle' | 'syncing' | 'synced' | 'pending' | 'error';
+export type CloudSyncStatus = 'unsupported' | 'idle' | 'syncing' | 'synced' | 'pending' | 'auth-required' | 'error';
 
 export interface CloudSyncSnapshot {
   supported: boolean;

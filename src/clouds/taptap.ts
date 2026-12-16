@@ -1,3 +1,4 @@
+import type { CapacitorPluginRegistry, TapSdkPlugin } from '../adapters/capacitor.js';
 import type {
   CloudInitContext,
   CloudPullResult,
@@ -32,6 +33,7 @@ export interface TapCloudRuntimeLike {
 }
 
 export interface TapTapCloudProviderOptions {
+  tapSdk?: TapSdkPlugin;
   archiveName?: string;
   apiTimeoutMs?: number;
   runtimeProvider?: () => TapCloudRuntimeLike | null;
@@ -122,7 +124,6 @@ function decodeText(data: unknown): string {
 function extractErrorText(err: unknown): string {
   if (!err) return 'TapTap 云存档调用失败';
   if (typeof err === 'string') return err;
-  if (err instanceof Error) return err.message || 'TapTap 云存档调用失败';
   if (typeof err === 'object') {
     const o = err as Record<string, unknown>;
     const code = o.code ?? o.errCode ?? o.errorCode;
@@ -132,6 +133,21 @@ function extractErrorText(err: unknown): string {
     if (code !== undefined) return `错误码 ${String(code)}`;
   }
   return 'TapTap 云存档调用失败';
+}
+
+function tapFailure(err: unknown): CloudPushResult {
+  const error = extractErrorText(err);
+  const rateLimited = /400001|rate limit|频繁/i.test(error);
+  const authRequired = /300001|401|login|auth|未登录/i.test(error);
+  return { ok: false, error, rateLimited, authRequired, ...(rateLimited ? { retryAfterMs: 65_000 } : {}) };
+}
+
+function encodeEnvelope(envelope: CloudSaveEnvelope): string {
+  const bytes = new TextEncoder().encode(JSON.stringify(envelope));
+  if (bytes.length > 512 * 1024) throw Error('Archive too large');
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  return btoa(binary);
 }
 
 function invokeTapAsync<T = Record<string, unknown>>(
@@ -203,8 +219,13 @@ export class TapTapCloudProvider implements ICloudProvider {
   private readonly apiTimeoutMs: number;
   private gameId = 'rgc_game';
   private cachedUuidBySlot = new Map<string, string>();
+  private native?: TapSdkPlugin;
+  private readonly injected?: TapSdkPlugin;
+  private context?: CloudInitContext;
+  private readonly revisions = new Map<string, string | null>();
 
   constructor(options: TapTapCloudProviderOptions = {}) {
+    this.injected = options.tapSdk;
     this.getRuntime = options.runtimeProvider ?? defaultTapRuntime;
     this.customArchiveName = options.archiveName;
     this.apiTimeoutMs = options.apiTimeoutMs ?? 12_000;
@@ -212,6 +233,90 @@ export class TapTapCloudProvider implements ICloudProvider {
 
   async init(ctx: CloudInitContext): Promise<void> {
     this.gameId = ctx.gameId;
+    this.context = ctx;
+    this.revisions.clear();
+    this.native = undefined;
+    const cap = (globalThis as { Capacitor?: CapacitorPluginRegistry }).Capacitor;
+    const plugin = this.injected ?? cap?.Plugins?.TapSdk;
+    if (plugin && (await plugin.isConfigured().catch(() => null))?.configured) this.native = plugin;
+  }
+
+  private async account(plugin: TapSdkPlugin): Promise<string> {
+    const current = await plugin.getCurrentAccount();
+    const player = this.context?.getPlayer();
+    if (!current.loggedIn || !current.openId ||
+        (player?.provider === 'taptap' && player.isAuthorized && player.id !== current.openId)) {
+      this.revisions.clear();
+      throw Error('300001: TapTap login required');
+    }
+    return current.openId;
+  }
+
+  private nativeName(slot: string): string {
+    const name = slot === 'main' && this.customArchiveName ? this.customArchiveName
+      : `${this.gameId.replace(/[^A-Za-z0-9]/g, '_')}_${slot}`;
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(name)) throw Error('Invalid archive name');
+    return name;
+  }
+
+  private async newest(plugin: TapSdkPlugin, name: string) {
+    const { archives } = await plugin.getArchiveList();
+    const match = archives.filter((a) => a.name === name)
+      .sort((a, b) => (b.modifiedTime || b.createdTime || 0) - (a.modifiedTime || a.createdTime || 0))[0];
+    if (match && (!match.uuid || !match.fileId)) throw Error('Invalid archive metadata');
+    return match;
+  }
+
+  private async pullNative<T>(plugin: TapSdkPlugin, slot: string): Promise<CloudPullResult<T>> {
+    try {
+      const owner = await this.account(plugin);
+      const name = this.nativeName(slot);
+      const key = `${owner}:${name}`;
+      this.revisions.delete(key);
+      const archive = await this.newest(plugin, name);
+      if (!archive) {
+        this.revisions.set(key, null);
+        return { envelope: null };
+      }
+      const { uuid, fileId } = archive;
+      const { dataBase64 } = await plugin.getArchiveData({ uuid, fileId });
+      if (owner !== await this.account(plugin)) throw Error('300001: Account changed');
+      const bytes = Uint8Array.from(atob(dataBase64), ch => ch.charCodeAt(0));
+      const envelope = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+      if (envelope?.gameId !== this.gameId || envelope.slot !== slot || !('payload' in envelope)) {
+        throw Error('Invalid cloud envelope');
+      }
+      const revision = `${uuid}:${fileId}`;
+      this.revisions.set(key, revision);
+      return { envelope, revision };
+    } catch (err) {
+      return { envelope: null, ...tapFailure(err) };
+    }
+  }
+
+  private async pushNative(plugin: TapSdkPlugin, slot: string, env: CloudSaveEnvelope): Promise<CloudPushResult> {
+    try {
+      const owner = await this.account(plugin);
+      const name = this.nativeName(slot);
+      const key = `${owner}:${name}`;
+      let revision = this.revisions.get(key);
+      if (revision === undefined) {
+        const archive = await this.newest(plugin, name);
+        revision = archive ? `${archive.uuid}:${archive.fileId}` : null;
+        if (owner !== await this.account(plugin)) throw Error('300001: Account changed');
+      }
+      if (env.revision && env.revision !== revision) return { ok: false, conflict: true };
+      const result = await plugin.saveArchive({
+        uuid: revision?.split(':')[0], name, summary: `v${env.schemaVersion} · score:${env.progressScore}`,
+        extra: JSON.stringify({ checksum: env.checksum }), playtime: 0, dataBase64: encodeEnvelope(env),
+      });
+      if (!result.uuid || !result.fileId) throw Error('Invalid archive revision');
+      revision = `${result.uuid}:${result.fileId}`;
+      this.revisions.set(key, revision);
+      return { ok: true, revision };
+    } catch (err) {
+      return tapFailure(err);
+    }
   }
 
   private getArchiveName(slot: string): string {
@@ -226,11 +331,13 @@ export class TapTapCloudProvider implements ICloudProvider {
 
   readonly save = {
     isSupported: (): boolean => {
+      if (this.native) return true;
       const rt = this.getRuntime();
       return Boolean(rt?.getCloudSaveManager?.() && rt?.getFileSystemManager?.());
     },
 
     pull: async <T = unknown>(slot: string): Promise<CloudPullResult<T>> => {
+      if (this.native) return this.pullNative<T>(this.native, slot);
       const rt = this.getRuntime();
       const mgr = rt?.getCloudSaveManager?.();
       const fs = rt?.getFileSystemManager?.();
@@ -288,6 +395,7 @@ export class TapTapCloudProvider implements ICloudProvider {
     },
 
     push: async <T = unknown>(slot: string, envelope: CloudSaveEnvelope<T>): Promise<CloudPushResult> => {
+      if (this.native) return this.pushNative(this.native, slot, envelope);
       const rt = this.getRuntime();
       const mgr = rt?.getCloudSaveManager?.();
       const fs = rt?.getFileSystemManager?.();
@@ -345,13 +453,7 @@ export class TapTapCloudProvider implements ICloudProvider {
         }
         return { ok: true, revision: nextUuid };
       } catch (err) {
-        const msg = extractErrorText(err);
-        const lower = msg.toLowerCase();
-        const rateLimited =
-          lower.includes('400001') || lower.includes('rate') || lower.includes('limit') || lower.includes('频繁');
-        const authRequired =
-          lower.includes('401') || lower.includes('login') || lower.includes('auth') || lower.includes('未登录');
-        return { ok: false, rateLimited, authRequired, error: msg };
+        return tapFailure(err);
       }
     },
   };
