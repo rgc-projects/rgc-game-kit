@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- Optional domain merge, remote validation and local generation hooks. Retain pending edits during upload, require a new pull after conflicts and honor provider retry hints.
+
 All notable changes to `@rgc/game-kit` will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),

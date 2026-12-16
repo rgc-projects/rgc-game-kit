@@ -128,6 +128,8 @@ export interface CloudPullResult<T = unknown> {
 
 export interface CloudPushResult {
   ok: boolean;
+  conflict?: boolean;
+  retryAfterMs?: number;
   revision?: string;
   rateLimited?: boolean;
   authRequired?: boolean;

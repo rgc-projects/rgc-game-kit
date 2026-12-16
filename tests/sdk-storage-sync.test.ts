@@ -32,6 +32,34 @@ interface SampleSave {
 }
 
 describe('DualSlotLocalStore & multi-cloud SyncCoordinator', () => {
+  it('commits and pushes the domain merge, preserving dirty edits and rejecting bad pulls', async () => {
+    const remote = { gameId:'demo', slot:'main', schemaVersion:1, updatedAtMs:1,
+      progressScore:1, checksum:'remote', payload:{ level:3, coins:4 } };
+    let local = { level:1, coins:10 };
+    let generation = 0;
+    const push = vi.fn(async () => { generation++; return { ok:true }; });
+    const sync = new SyncCoordinator<typeof local>({
+      gameId:'demo', schemaVersion:1,
+      cloud: { id:'local', save:{ isSupported:()=>true, pull:async()=>({envelope:remote,revision:'r3'}), push } } as never,
+      readLocal:()=>local, writeLocal:data=>{ local=data; generation++; },
+      isFreshEmpty:()=>false, scoreProgress:data=>data.level, localGeneration:()=>generation,
+      resolveConflict:()=>{ throw Error('resolver must not run'); },
+      validateRemote:env=>{ if (env.slot!=='main') throw Error('slot'); return env; },
+      merge:(a,b)=>({level:Math.max(a.level,b.level), coins:Math.max(a.coins,b.coins)}),
+    });
+    expect(await sync.push({force:true})).toBe(false);
+    expect(await sync.pullAndMerge()).toBe(true);
+    expect(local).toEqual({level:3, coins:10});
+    expect(push).toHaveBeenCalledWith('main',expect.objectContaining({payload:local, revision:'r3'}));
+    expect(sync.getSnapshot().hasDirtyChanges).toBe(true);
+    remote.payload = local;
+    expect(await sync.pullAndMerge()).toBe(true);
+    remote.slot = 'other';
+    expect(await sync.pullAndMerge()).toBe(false);
+    expect(await sync.push({force:true})).toBe(false);
+    expect(push).toHaveBeenCalledTimes(1);
+  });
+
   it('DualSlotLocalStore recovers from corrupted primary slot and inherits legacy keys', () => {
     const backend = createMemBackend();
     backend.setItem('old_game_v1', JSON.stringify({ schemaVersion: 1, level: 7, coins: 420 }));

@@ -13,7 +13,7 @@ export {
 } from './LocalStorageStore.js';
 export { RemoteConfigManager } from './RemoteConfig.js';
 export { createGameSdk, RgcGameSdk } from './RgcGameSdk.js';
-export { SyncCoordinator, type SyncCoordinatorOptions } from './SyncCoordinator.js';
+export { SyncCoordinator, type SyncCoordinatorOptions, type MergeHooks } from './SyncCoordinator.js';
 export { TelemetryClient, type TelemetryClientOptions } from './TelemetryClient.js';
 export type {
   AdFailureReason,

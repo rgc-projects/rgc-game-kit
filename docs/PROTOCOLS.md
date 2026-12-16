@@ -56,6 +56,8 @@
 - `progressScore`：由各游戏提供的单调递增进度权重（如等级、关卡、时长），用于跨端冲突默认仲裁。
 - `revision`：云端生成的乐观版本标识（TapTap 为 `archiveUuid`，微信为文档 `_id`，自定义云为服务端修订号）。
 
+可选的 `MergeHooks<T>`：validateRemote 校验信封及正文，失败抛错。merge(local, remote) 同步纯合并，优先于 resolveConflict。空档直接恢复有效云档。writeLocal 必须同步提交，失败抛错阻断上传。合并正文与云端不同时才上传合并值。启用合并后，首次成功拉取前即使 force 也禁止上传。localGeneration() 或 markDirty() 追踪上传期间的新进度。提供方返回 conflict 后由调用方重新拉取，限流可附 retryAfterMs。未配置合并时保留旧裁决流程。
+
 ### 3.2 离线存档码编码协议
 - **标准格式（v1 带完整性校验）**：`<PREFIX>:<CHECKSUM_8HEX>:<BASE64_UTF8>`
   - 示例：`SQ1:3f9a01b2:eyJzY2hlbWFWZXJzaW9uIjoxLCJjb2lucyI6MTg4fQ==`

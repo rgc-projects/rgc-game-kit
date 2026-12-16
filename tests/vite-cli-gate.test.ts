@@ -23,6 +23,12 @@ const SAMPLE_CONFIG = defineRgcConfig({
 });
 
 describe('Vite virtual module codegen & production bundle gate', () => {
+  it('keeps domain merge hooks and remote providers out of the local target config', () => {
+    const code = generateVirtualSdkSource(resolveTargetConfig(SAMPLE_CONFIG, 'web'));
+    expect(code).toContain('@rgc/game-kit/cloud/local');
+    expect(code).not.toMatch(/cloud\/(custom|taptap|wechat|composite)|validateRemote|resolveConflict|localGeneration/);
+  });
+
   it('emits ONLY selected platform & cloud imports for strict tree-shaking', () => {
     const tapTarget = resolveTargetConfig(SAMPLE_CONFIG, 'taptap');
     const tapCode = generateVirtualSdkSource(tapTarget);

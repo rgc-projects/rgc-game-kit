@@ -7,7 +7,15 @@ import type {
   SaveConflictResolver,
 } from './types.js';
 
-export interface SyncCoordinatorOptions<T> {
+export interface MergeHooks<T> {
+  /** Pure domain merge. Takes precedence over the legacy winner selection. */
+  merge?: (local: T, remote: T) => T;
+  /** Validate identity, checksum and payload before accepting a pull. */
+  validateRemote?: (raw: CloudSaveEnvelope<T>) => CloudSaveEnvelope<T>;
+  localGeneration?: () => number;
+}
+
+export interface SyncCoordinatorOptions<T> extends MergeHooks<T> {
   gameId: string;
   slot?: string;
   schemaVersion: number;
@@ -38,6 +46,9 @@ export interface SyncCoordinatorOptions<T> {
  * - Provider-agnostic conflict resolution & reactive status snapshots
  */
 export class SyncCoordinator<T> {
+  readonly supportsMerge = true;
+  private readonly hooks: MergeHooks<T>;
+  private dirtyGeneration = 0;
   private readonly gameId: string;
   private readonly slot: string;
   private readonly schemaVersion: number;
@@ -63,6 +74,7 @@ export class SyncCoordinator<T> {
   private readonly listeners = new Set<(snap: CloudSyncSnapshot) => void>();
 
   constructor(options: SyncCoordinatorOptions<T>) {
+    this.hooks = options;
     this.gameId = options.gameId;
     this.slot = options.slot ?? 'main';
     this.schemaVersion = options.schemaVersion;
@@ -118,6 +130,7 @@ export class SyncCoordinator<T> {
   }
 
   markDirty(): void {
+    this.dirtyGeneration++;
     this.hasDirtyChanges = true;
     if (this.status === 'synced' || this.status === 'idle') {
       this.status = 'pending';
@@ -140,13 +153,15 @@ export class SyncCoordinator<T> {
 
       try {
         const pullRes = await this.cloud.save!.pull<T>(this.slot);
-        this.initialPullCompleted = true;
-        this.lastKnownRevision = pullRes.revision ?? pullRes.envelope?.revision;
+        const cloudEnv = pullRes.envelope === null ? null : this.hooks.validateRemote
+          ? this.hooks.validateRemote(pullRes.envelope) : pullRes.envelope;
+        this.lastKnownRevision = pullRes.revision ?? cloudEnv?.revision;
 
         const localData = this.readLocal();
         const localEmpty = this.isFreshEmpty(localData);
 
-        if (!pullRes.envelope) {
+        if (cloudEnv === null) {
+          this.initialPullCompleted = true;
           if (!localEmpty) {
             return await this.pushInternal(localData, true);
           }
@@ -157,7 +172,19 @@ export class SyncCoordinator<T> {
           return true;
         }
 
-        const cloudEnv = pullRes.envelope;
+        if (this.hooks.merge) {
+          const merged = localEmpty ? cloudEnv.payload : this.hooks.merge(localData, cloudEnv.payload);
+          const json = JSON.stringify(merged);
+          if (json !== JSON.stringify(localData)) this.writeLocal(merged);
+          this.initialPullCompleted = true;
+          if (json !== JSON.stringify(cloudEnv.payload)) return await this.pushInternal(merged, true);
+          this.status = 'synced';
+          this.lastSyncedAtMs = this.now();
+          this.hasDirtyChanges = false;
+          this.notify();
+          return true;
+        }
+        this.initialPullCompleted = true;
         const localEnv = this.buildEnvelope(localData);
 
         if (localEmpty) {
@@ -189,6 +216,7 @@ export class SyncCoordinator<T> {
 
         return await this.pushInternal(localData, true);
       } catch (err) {
+        if (this.hooks.merge) this.initialPullCompleted = false;
         this.status = 'error';
         this.lastError = err instanceof Error ? err.message : String(err);
         this.notify();
@@ -210,9 +238,17 @@ export class SyncCoordinator<T> {
     if (!this.isSupported() || !this.cloud.save) return false;
     if (this.inFlight) return this.inFlight;
 
-    const localData = this.readLocal();
+    let localData: T;
+    try {
+      localData = this.readLocal();
+    } catch (err) {
+      this.status = 'error';
+      this.lastError = err instanceof Error ? err.message : String(err);
+      this.notify();
+      return false;
+    }
     // Iron rule: never upload a fresh empty save before verifying cloud state!
-    if (!this.initialPullCompleted && this.isFreshEmpty(localData) && !options.force) {
+    if (!this.initialPullCompleted && (this.hooks.merge || (this.isFreshEmpty(localData) && !options.force))) {
       this.status = 'pending';
       this.notify();
       return false;
@@ -246,6 +282,8 @@ export class SyncCoordinator<T> {
   }
 
   private async pushInternal(localData: T, isManual: boolean): Promise<boolean> {
+    const generation = this.hooks.localGeneration?.();
+    const dirty = this.dirtyGeneration;
     this.status = 'syncing';
     this.lastError = '';
     this.lastUploadAttemptAtMs = this.now();
@@ -257,15 +295,20 @@ export class SyncCoordinator<T> {
       if (res.ok) {
         this.lastKnownRevision = res.revision ?? this.lastKnownRevision;
         this.lastSyncedAtMs = this.now();
-        this.hasDirtyChanges = false;
+        this.hasDirtyChanges = dirty !== this.dirtyGeneration || generation !== this.hooks.localGeneration?.();
         this.backoffUntilMs = 0;
-        this.status = 'synced';
+        this.status = this.hasDirtyChanges ? 'pending' : 'synced';
         this.notify();
         return true;
       }
 
-      if (res.rateLimited) {
-        this.backoffUntilMs = this.now() + Math.max(this.autoUploadCooldownMs, 70_000);
+      this.hasDirtyChanges = true;
+      if (res.conflict) {
+        this.initialPullCompleted = false;
+        this.status = 'pending';
+        this.lastError = res.error ?? 'Revision conflict';
+      } else if (res.rateLimited) {
+        this.backoffUntilMs = this.now() + Math.max(this.autoUploadCooldownMs, 70_000, res.retryAfterMs ?? 0);
         this.status = 'pending';
         this.lastError = res.error ?? '云存档同步冷却中，稍后自动重试';
       } else {
@@ -275,6 +318,7 @@ export class SyncCoordinator<T> {
       this.notify();
       return false;
     } catch (err) {
+      this.hasDirtyChanges = true;
       this.status = 'error';
       this.lastError = err instanceof Error ? err.message : String(err);
       this.notify();
