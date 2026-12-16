@@ -8,7 +8,7 @@ const account = { loggedIn: true, openId: 'a', name: '夜星', avatar: 'avatar' 
 const env = { gameId: 'neon-apex', slot: 'main', schemaVersion: 1, updatedAtMs: 1,
   progressScore: 1, checksum: 'abc', payload: ['夜星'] };
 const archive = { name: 'neon_apex_main', uuid: 'u', fileId: 'f', modifiedTime: 2 };
-async function setup(configured = true) {
+async function setup(configured = true, cooldown = 65_000) {
   const tap = {
     isConfigured: vi.fn(async () => ({ configured })),
     getCurrentAccount: vi.fn<TapSdkPlugin['getCurrentAccount']>().mockResolvedValue(account),
@@ -24,11 +24,44 @@ async function setup(configured = true) {
   let now = 500;
   let local = ['device'];
   const sync = new SyncCoordinator<string[]>({ cloud, gameId: env.gameId, schemaVersion: 1,
+    autoUploadCooldownMs: cooldown, manualUploadCooldownMs: cooldown,
     readLocal: () => local, writeLocal: v => { local = v; }, isFreshEmpty: () => false,
     scoreProgress: v => v.length, nowProvider: () => now, merge: (a, b) => [...new Set([...a, ...b])],
   });
-  return { tap, cloud, sync, local: () => local, advance: () => { now += 65_000; } };
+  return { tap, cloud, sync, local: () => local, advance: (ms = 65_000) => { now += ms; } };
 }
+
+it('shares the native six-second gate across forced, manual and implicit uploads', async () => {
+  const { tap, sync, advance } = await setup(true, 6000);
+  expect(await sync.pullAndMerge()).toBe(true);
+  advance(5999);
+  expect(await sync.push({ force: true })).toBe(false);
+  expect(await sync.push({ manual: true })).toBe(false);
+  expect(await sync.pullAndMerge()).toBe(false);
+  expect(sync.getSnapshot()).toMatchObject({ hasDirtyChanges: true, nextAutoSyncAtMs: 6500 });
+  expect(tap.saveArchive).toHaveBeenCalledOnce();
+  advance(1);
+  expect(await sync.push()).toBe(true);
+  expect(tap.saveArchive).toHaveBeenCalledTimes(2);
+});
+
+it('does not reset exponential upload backoff on an intervening successful read', async () => {
+  const { tap, sync, advance } = await setup(true, 6000);
+  let now = 500;
+  for (const delay of [65000, 130000, 260000, 300000, 300000]) {
+    tap.saveArchive.mockRejectedValueOnce({ code: 400001 });
+    expect(await sync.pullAndMerge()).toBe(false);
+    now += delay;
+    expect(sync.getSnapshot().nextAutoSyncAtMs).toBe(now);
+    advance(delay - 1);
+    expect(await sync.push({ force: true })).toBe(false);
+    advance(1);
+  }
+  expect(await sync.pullAndMerge()).toBe(true);
+  tap.getArchiveList.mockRejectedValueOnce({ code: 400001 });
+  expect(await sync.pullAndMerge()).toBe(false);
+  expect(sync.getSnapshot().nextAutoSyncAtMs).toBe(now + 65000);
+});
 
 it('keeps optional native sign-in silent, supports explicit login, restore and logout', async () => {
   const { tap } = await setup();
@@ -99,6 +132,7 @@ it.each(['pull', 'push', 'logged-out', 'switched'])('stops sync on auth failure:
   if (stage === 'switched') tap.getCurrentAccount.mockResolvedValue({ ...account, openId: 'b' });
   expect(await sync.pullAndMerge()).toBe(false);
   expect(sync.getSnapshot()).toMatchObject({ status: 'auth-required', initialPullCompleted: false });
+  expect(await sync.pullAndMerge()).toBe(false);
   expect(await sync.push({ force: true })).toBe(false);
   expect(local()).toEqual(['device']);
   expect(tap.saveArchive).toHaveBeenCalledTimes(stage === 'push' ? 1 : 0);

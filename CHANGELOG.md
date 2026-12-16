@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.1.3] - 2026-12-16
+
+### Changed
+- Shared upload cooldown across `push()` and `pullAndMerge()`, optional `pullBeforePush` revision refresh, schema upgrade handling, and exponential `400001` rate-limit recovery. Auth failures cleanly stop the active coordinator.
+
 ## [0.1.2] - 2026-12-16
 
 ### Added

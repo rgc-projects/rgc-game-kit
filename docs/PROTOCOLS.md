@@ -58,6 +58,8 @@
 
 可选的 `MergeHooks<T>`：validateRemote 校验信封及正文，失败抛错。merge(local, remote) 同步纯合并，优先于 resolveConflict。空档直接恢复有效云档。writeLocal 必须同步提交，失败抛错阻断上传。合并正文与云端不同时才上传合并值。启用合并后，首次成功拉取前即使 force 也禁止上传。localGeneration() 或 markDirty() 追踪上传期间的新进度。提供方返回 conflict 后由调用方重新拉取，限流可附 retryAfterMs。未配置合并时保留旧裁决流程。
 
+`SyncCoordinatorOptions.pullBeforePush`（默认关闭）用于不支持原子版本比较的提供方，每次推送前刷新版本并合并。所有上传（含 `pullAndMerge()` 与 `force`）共用冷却门禁，默认 `autoUploadCooldownMs` 为 65 秒，显式 `{manual:true}` 使用 `manualUploadCooldownMs`（默认 10 秒）。冷却期间仍可本地合并，待上传状态保留。限流后读写按 65/130/260/300 秒退避，尊重更长的服务端提示；重新登录后应重建协调器。校验并迁移旧版信封后会按当前版本回写。
+
 ### 3.2 离线存档码编码协议
 - **标准格式（v1 带完整性校验）**：`<PREFIX>:<CHECKSUM_8HEX>:<BASE64_UTF8>`
   - 示例：`SQ1:3f9a01b2:eyJzY2hlbWFWZXJzaW9uIjoxLCJjb2lucyI6MTg4fQ==`

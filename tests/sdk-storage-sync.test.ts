@@ -32,6 +32,42 @@ interface SampleSave {
 }
 
 describe('DualSlotLocalStore & multi-cloud SyncCoordinator', () => {
+  it.each([400001, 300001])('propagates minigame read failure %i without treating it as an empty slot', async code => {
+    const rt: TapCloudRuntimeLike = {
+      getFileSystemManager: () => ({}),
+      getCloudSaveManager: () => ({ getArchiveList: () => Promise.reject({ code }) }),
+    };
+    const cloud = createTapTapCloudProvider({ runtimeProvider: () => rt });
+    expect(await cloud.save.pull('main')).toMatchObject({
+      envelope: null, rateLimited: code === 400001, authRequired: code === 300001,
+    });
+  });
+
+  it('pulls before pushing a stale revision, merging locally even during the default cooldown', async () => {
+    let now = 0;
+    let local = [1];
+    let remote = [2];
+    const push = vi.fn(async () => ({ ok: true }));
+    const sync = new SyncCoordinator<number[]>({
+      gameId: 'demo', schemaVersion: 1, nowProvider: () => now, pullBeforePush: true,
+      cloud: { id: 'local', save: { isSupported: () => true, push, pull: async () => ({
+        envelope: { schemaVersion: 1, payload: remote }, revision: String(remote[0]),
+      }) } } as never,
+      readLocal: () => local, writeLocal: data => { local = data; }, isFreshEmpty: () => false,
+      scoreProgress: a => a.length, merge: (a, b) => [...new Set([...a, ...b])],
+    });
+    expect(await sync.pullAndMerge()).toBe(true);
+    remote = [3];
+    now = 64999;
+    expect(await sync.pullAndMerge()).toBe(false);
+    expect(local).toEqual([1, 2, 3]);
+    expect(push).toHaveBeenCalledOnce();
+    remote = [4];
+    now++;
+    expect(await sync.push()).toBe(true);
+    expect(push).toHaveBeenLastCalledWith('main', expect.objectContaining({ revision: '4', payload: [1, 2, 3, 4] }));
+  });
+
   it('commits and pushes the domain merge, preserving dirty edits and rejecting bad pulls', async () => {
     const remote = { gameId:'demo', slot:'main', schemaVersion:1, updatedAtMs:1,
       progressScore:1, checksum:'remote', payload:{ level:3, coins:4 } };

@@ -34,6 +34,8 @@ export interface SyncCoordinatorOptions<T> extends MergeHooks<T> {
   autoUploadCooldownMs?: number;
   /** Manual upload cooldown in ms (default 10s). */
   manualUploadCooldownMs?: number;
+  /** Refresh and merge before each push for providers without atomic revision checks. */
+  pullBeforePush?: boolean;
   nowProvider?: () => number;
 }
 
@@ -47,7 +49,7 @@ export interface SyncCoordinatorOptions<T> extends MergeHooks<T> {
  */
 export class SyncCoordinator<T> {
   readonly supportsMerge = true;
-  private readonly hooks: MergeHooks<T>;
+  private readonly hooks: SyncCoordinatorOptions<T>;
   private dirtyGeneration = 0;
   private readonly gameId: string;
   private readonly slot: string;
@@ -65,7 +67,8 @@ export class SyncCoordinator<T> {
   private inFlight: Promise<boolean> | null = null;
   private status: CloudSyncStatus = 'idle';
   private lastSyncedAtMs = 0;
-  private lastUploadAttemptAtMs = 0;
+  private lastUploadAttemptAtMs = -Infinity;
+  private rateLimitCount = 0;
   private backoffUntilMs = 0;
   private lastError = '';
   private hasDirtyChanges = false;
@@ -107,7 +110,7 @@ export class SyncCoordinator<T> {
   getSnapshot(): CloudSyncSnapshot {
     const nextAuto = Math.max(
       this.backoffUntilMs,
-      this.lastUploadAttemptAtMs > 0 ? this.lastUploadAttemptAtMs + this.autoUploadCooldownMs : 0,
+      this.lastUploadAttemptAtMs + this.autoUploadCooldownMs,
     );
     return {
       supported: this.isSupported(),
@@ -142,10 +145,10 @@ export class SyncCoordinator<T> {
    * Startup sync: pulls remote save first, resolves conflicts safely,
    * and uploads local progress ONLY if local wins and is non-empty.
    */
-  async pullAndMerge(): Promise<boolean> {
+  async pullAndMerge({ manual = false } = {}): Promise<boolean> {
     if (!this.isSupported() || !this.cloud.save) return false;
     if (this.inFlight) return this.inFlight;
-    if (this.now() < this.backoffUntilMs) return false;
+    if (this.status === 'auth-required' || this.now() < this.backoffUntilMs) return false;
 
     const run = (async (): Promise<boolean> => {
       this.status = 'syncing';
@@ -158,7 +161,7 @@ export class SyncCoordinator<T> {
           this.initialPullCompleted = false;
           this.status = pullRes.authRequired ? 'auth-required' : pullRes.rateLimited ? 'pending' : 'error';
           this.lastError = pullRes.error ?? 'Cloud pull failed';
-          if (pullRes.rateLimited) this.backoff(pullRes.retryAfterMs);
+          if (pullRes.rateLimited && !pullRes.authRequired) this.backoff(pullRes.retryAfterMs);
           this.notify();
           return false;
         }
@@ -172,13 +175,9 @@ export class SyncCoordinator<T> {
         if (cloudEnv === null) {
           this.initialPullCompleted = true;
           if (!localEmpty) {
-            return await this.pushInternal(localData, true);
+            return await this.pushInternal(localData, manual);
           }
-          this.status = 'synced';
-          this.lastSyncedAtMs = this.now();
-          this.hasDirtyChanges = false;
-          this.notify();
-          return true;
+          return this.synced();
         }
 
         if (this.hooks.merge) {
@@ -186,44 +185,32 @@ export class SyncCoordinator<T> {
           const json = JSON.stringify(merged);
           if (json !== JSON.stringify(localData)) this.writeLocal(merged);
           this.initialPullCompleted = true;
-          if (json !== JSON.stringify(cloudEnv.payload)) return await this.pushInternal(merged, true);
-          this.status = 'synced';
-          this.lastSyncedAtMs = this.now();
-          this.hasDirtyChanges = false;
-          this.notify();
-          return true;
+          const migrated = this.hooks.validateRemote && pullRes.envelope?.schemaVersion !== this.schemaVersion &&
+            cloudEnv.schemaVersion === this.schemaVersion;
+          if (migrated || json !== JSON.stringify(cloudEnv.payload)) {
+            return await this.pushInternal(merged, manual);
+          }
+          return this.synced();
         }
         this.initialPullCompleted = true;
         const localEnv = this.buildEnvelope(localData);
 
         if (localEmpty) {
           this.writeLocal(cloudEnv.payload);
-          this.status = 'synced';
-          this.lastSyncedAtMs = this.now();
-          this.hasDirtyChanges = false;
-          this.notify();
-          return true;
+          return this.synced();
         }
 
         if (localEnv.checksum === cloudEnv.checksum) {
-          this.status = 'synced';
-          this.lastSyncedAtMs = this.now();
-          this.hasDirtyChanges = false;
-          this.notify();
-          return true;
+          return this.synced();
         }
 
         const decision = await this.resolveConflict({ local: localEnv, cloud: cloudEnv });
         if (decision === 'use_cloud') {
           this.writeLocal(cloudEnv.payload);
-          this.status = 'synced';
-          this.lastSyncedAtMs = this.now();
-          this.hasDirtyChanges = false;
-          this.notify();
-          return true;
+          return this.synced();
         }
 
-        return await this.pushInternal(localData, true);
+        return await this.pushInternal(localData, manual);
       } catch (err) {
         if (this.hooks.merge) this.initialPullCompleted = false;
         this.status = 'error';
@@ -264,15 +251,7 @@ export class SyncCoordinator<T> {
       return false;
     }
 
-    const nowMs = this.now();
-    if (!options.force) {
-      const cooldown = options.manual ? this.manualUploadCooldownMs : this.autoUploadCooldownMs;
-      if (this.lastUploadAttemptAtMs > 0 && nowMs - this.lastUploadAttemptAtMs < cooldown) {
-        this.status = 'pending';
-        this.notify();
-        return false;
-      }
-    }
+    if (this.hooks.pullBeforePush) return this.pullAndMerge(options);
 
     const run = (async (): Promise<boolean> => {
       try {
@@ -287,11 +266,20 @@ export class SyncCoordinator<T> {
   }
 
   private async pushInternal(localData: T, isManual: boolean): Promise<boolean> {
+    const now = this.now();
+    const cooldown = isManual ? this.manualUploadCooldownMs : this.autoUploadCooldownMs;
+    if (this.status === 'auth-required') return false;
+    if (now < Math.max(this.backoffUntilMs, this.lastUploadAttemptAtMs + cooldown)) {
+      this.hasDirtyChanges = true;
+      this.status = 'pending';
+      this.notify();
+      return false;
+    }
     const generation = this.hooks.localGeneration?.();
     const dirty = this.dirtyGeneration;
     this.status = 'syncing';
     this.lastError = '';
-    this.lastUploadAttemptAtMs = this.now();
+    this.lastUploadAttemptAtMs = now;
     this.notify();
 
     try {
@@ -299,12 +287,7 @@ export class SyncCoordinator<T> {
       const res = await this.cloud.save!.push<T>(this.slot, envelope);
       if (res.ok) {
         this.lastKnownRevision = res.revision ?? this.lastKnownRevision;
-        this.lastSyncedAtMs = this.now();
-        this.hasDirtyChanges = dirty !== this.dirtyGeneration || generation !== this.hooks.localGeneration?.();
-        this.backoffUntilMs = 0;
-        this.status = this.hasDirtyChanges ? 'pending' : 'synced';
-        this.notify();
-        return true;
+        return this.synced(dirty !== this.dirtyGeneration || generation !== this.hooks.localGeneration?.());
       }
 
       this.hasDirtyChanges = true;
@@ -335,8 +318,19 @@ export class SyncCoordinator<T> {
     }
   }
 
-  private backoff(retryAfterMs = 70_000): void {
-    this.backoffUntilMs = this.now() + Math.max(this.autoUploadCooldownMs, retryAfterMs);
+  private synced(dirty = false): true {
+    this.lastSyncedAtMs = this.now();
+    this.hasDirtyChanges = dirty;
+    this.backoffUntilMs = 0;
+    this.rateLimitCount = 0;
+    this.status = dirty ? 'pending' : 'synced';
+    this.notify();
+    return true;
+  }
+
+  private backoff(retryAfterMs = 0): void {
+    const delay = Math.min(300_000, 65_000 * 2 ** Math.min(3, this.rateLimitCount++));
+    this.backoffUntilMs = this.now() + Math.max(delay, this.autoUploadCooldownMs, retryAfterMs);
   }
 
   private buildEnvelope(data: T): CloudSaveEnvelope<T> {

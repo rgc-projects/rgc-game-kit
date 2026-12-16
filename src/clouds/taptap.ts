@@ -338,6 +338,16 @@ export class TapTapCloudProvider implements ICloudProvider {
 
     pull: async <T = unknown>(slot: string): Promise<CloudPullResult<T>> => {
       if (this.native) return this.pullNative<T>(this.native, slot);
+      return this.pullMini<T>(slot).catch(err => ({ envelope: null, ...tapFailure(err) }));
+    },
+
+    push: async <T = unknown>(slot: string, envelope: CloudSaveEnvelope<T>): Promise<CloudPushResult> => {
+      if (this.native) return this.pushNative(this.native, slot, envelope);
+      return this.pushMini(slot, envelope);
+    },
+  };
+
+  private async pullMini<T>(slot: string): Promise<CloudPullResult<T>> {
       const rt = this.getRuntime();
       const mgr = rt?.getCloudSaveManager?.();
       const fs = rt?.getFileSystemManager?.();
@@ -392,10 +402,9 @@ export class TapTapCloudProvider implements ICloudProvider {
         revision: uuid,
         summary: String(matched.summary ?? ''),
       };
-    },
+  }
 
-    push: async <T = unknown>(slot: string, envelope: CloudSaveEnvelope<T>): Promise<CloudPushResult> => {
-      if (this.native) return this.pushNative(this.native, slot, envelope);
+  private async pushMini<T>(slot: string, envelope: CloudSaveEnvelope<T>): Promise<CloudPushResult> {
       const rt = this.getRuntime();
       const mgr = rt?.getCloudSaveManager?.();
       const fs = rt?.getFileSystemManager?.();
@@ -455,8 +464,7 @@ export class TapTapCloudProvider implements ICloudProvider {
       } catch (err) {
         return tapFailure(err);
       }
-    },
-  };
+  }
 
   readonly leaderboard = {
     mode: 'native' as const,
