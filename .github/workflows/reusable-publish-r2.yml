@@ -73,7 +73,6 @@ jobs:
           aws s3 sync "${{ inputs.dist_dir }}" "s3://${{ inputs.r2_bucket }}/games/${{ inputs.game_id }}" \
             --endpoint-url "$ENDPOINT" \
             --exclude "assets/*" \
-            --exclude "official/*" \
             --delete \
             --cache-control "public, max-age=60, must-revalidate"
 
