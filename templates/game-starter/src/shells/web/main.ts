@@ -1,9 +1,23 @@
+import { createAdLoadingOverlay } from '@rgc/game-kit/sdk';
 import { sdk, targetMeta } from 'virtual:rgc-sdk';
 import { GameEngine } from '../../core/GameEngine';
 import { createDefaultSave, migrateGameSave } from '../../core/save';
 
 async function bootstrap(): Promise<void> {
   await sdk.init();
+
+  // Built-in input-blocking loading mask + audio/pause hooks for rewarded ads
+  const adLoadingOverlay = createAdLoadingOverlay();
+  sdk.ads.setHooks({
+    onLoadingChange: (loading) => adLoadingOverlay.setVisible(loading),
+    onBeforeShow: () => {
+      // Pause gameplay & mute audio before entering native ad playback
+    },
+    onAfterClose: () => {
+      // Resume AudioContext (suspended/interrupted) & restore BGM/SFX after ad closes
+    },
+  });
+  sdk.ads.preload();
 
   const localStore = sdk.storage.createLocalStore({
     saveCodePrefix: 'RGC1',

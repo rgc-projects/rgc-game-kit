@@ -57,6 +57,8 @@ export interface RewardedAdPlayCallbacks {
   onShowing?: () => void;
   /** Returns true once AdController has aborted (e.g. timeout), preventing late ghost show() calls. */
   isAborted?: () => boolean;
+  /** Registers a cleanup callback invoked immediately if AdController aborts (timeout / resume recovery). */
+  onAbort?: (cb: () => void) => void;
 }
 
 export interface SharePayload {

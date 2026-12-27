@@ -233,7 +233,7 @@ export class MiniGameRewardedDriver {
 
     return new Promise((resolve) => {
       let settled = false;
-      let isRetrying = false;
+      let phase: 'initial_show' | 'reloading' | 'retry_show' | 'playing' = 'initial_show';
 
       const cleanup = () => {
         ad.offClose?.(onClose);
@@ -252,20 +252,24 @@ export class MiniGameRewardedDriver {
           finish(false, 'timeout');
           return;
         }
-        const ended = res === undefined || res.isEnded !== false;
+        const ended = res === undefined || Boolean(res.isEnded);
         finish(ended, ended ? 'none' : 'incomplete');
       };
 
       const onError = () => {
-        // Ignore error fired during first cold show() when we are about to retry load() -> show()
-        if (isRetrying || callbacks?.isAborted?.()) return;
+        // Only ignore transient error emitted right before cold initial show() rejects into load() -> show()
+        if (phase === 'initial_show') return;
+        if (callbacks?.isAborted?.()) {
+          finish(false, 'timeout');
+          return;
+        }
         finish(false, 'error');
       };
 
       ad.onClose(onClose);
       ad.onError(onError);
+      callbacks?.onAbort?.(() => finish(false, 'timeout'));
 
-      isRetrying = true;
       let initialShow: Promise<void>;
       try {
         initialShow = Promise.resolve(ad.show());
@@ -274,19 +278,19 @@ export class MiniGameRewardedDriver {
       }
       void initialShow
         .then(() => {
-          isRetrying = false;
-          if (callbacks?.isAborted?.()) {
+          if (settled || callbacks?.isAborted?.()) {
             finish(false, 'timeout');
             return;
           }
+          phase = 'playing';
           callbacks?.onShowing?.();
         })
         .catch(() => {
-          if (callbacks?.isAborted?.()) {
-            isRetrying = false;
+          if (settled || callbacks?.isAborted?.()) {
             finish(false, 'timeout');
             return;
           }
+          phase = 'reloading';
           let loadPromise: Promise<void>;
           try {
             loadPromise = Promise.resolve(ad.load());
@@ -295,20 +299,19 @@ export class MiniGameRewardedDriver {
           }
           void loadPromise
             .then(() => {
-              if (callbacks?.isAborted?.()) {
-                isRetrying = false;
+              if (settled || callbacks?.isAborted?.()) {
                 finish(false, 'timeout');
                 return;
               }
-              isRetrying = false;
+              phase = 'retry_show';
               return ad.show();
             })
             .then(() => {
               if (settled || callbacks?.isAborted?.()) return;
+              phase = 'playing';
               callbacks?.onShowing?.();
             })
             .catch(() => {
-              isRetrying = false;
               finish(false, 'error');
             });
         });

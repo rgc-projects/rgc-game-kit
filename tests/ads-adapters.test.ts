@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createTapTapAdapter } from '../src/adapters/taptap.js';
 import { createWebAdapter } from '../src/adapters/web.js';
 import { createLocalCloudProvider } from '../src/clouds/local.js';
-import { AdController, createGameSdk } from '../src/sdk/index.js';
+import { AdController, createAdLoadingOverlay, createGameSdk, formatAdFailureMessage } from '../src/sdk/index.js';
 import type { MiniRuntimeLike } from '../src/adapters/_minigameShared.js';
 
 describe('AdController state machine & platform adapters', () => {
@@ -143,5 +143,160 @@ describe('AdController state machine & platform adapters', () => {
     const adRes = await sdk.ads.showRewarded('revive');
     expect(adRes.rewarded).toBe(true);
     sdk.dispose();
+  });
+
+  it('ignores cold-show onError(1004), retries load()->show(), and fails fast on reload-phase onError', async () => {
+    let closeCb: ((res?: { isEnded?: boolean }) => void) | null = null;
+    let errCb: ((err: unknown) => void) | null = null;
+    let showCalls = 0;
+    let loadCalls = 0;
+    let failOnReload = false;
+
+    const tapAdapter = createTapTapAdapter({
+      runtimeProvider: () => ({
+        createRewardedVideoAd: () => ({
+          load: async () => {
+            loadCalls++;
+            if (failOnReload) {
+              // SDK fires onError during reload without rejecting load() promise
+              errCb?.({ errCode: 1005 });
+              await new Promise(() => {});
+            }
+          },
+          show: async () => {
+            showCalls++;
+            if (showCalls === 1 || failOnReload) {
+              errCb?.({ errCode: 1004 });
+              throw new Error('not ready');
+            }
+            queueMicrotask(() => closeCb?.({ isEnded: true }));
+          },
+          onClose: (cb) => {
+            closeCb = cb;
+          },
+          offClose: (cb) => {
+            if (closeCb === cb) closeCb = null;
+          },
+          onError: (cb) => {
+            errCb = cb;
+          },
+          offError: (cb) => {
+            if (errCb === cb) errCb = null;
+          },
+        }),
+      }),
+    });
+
+    const ads = new AdController(tapAdapter, {
+      units: { rewardedDefault: '1065042' },
+      minIntervalMs: 0,
+      postClosePreloadDelayMs: 0,
+      loadShowTimeoutMs: 2000,
+    });
+
+    // 1. Cold show emits onError(1004) then rejects -> load() -> show() succeeds
+    const r1 = await ads.showRewarded('shop_refresh');
+    expect(r1.rewarded).toBe(true);
+    expect(loadCalls).toBe(1);
+    expect(showCalls).toBe(2);
+    expect(closeCb).toBeNull();
+    expect(errCb).toBeNull();
+
+    // 2. Reload-phase onError fails fast without waiting for 2s timeout
+    failOnReload = true;
+    const started = Date.now();
+    const r2 = await ads.showRewarded('shop_refresh');
+    expect(r2.rewarded).toBe(false);
+    expect(r2.reason).toBe('error');
+    expect(Date.now() - started).toBeLessThan(500);
+    expect(closeCb).toBeNull();
+    expect(errCb).toBeNull();
+  });
+
+  it('detaches singleton ad listeners immediately on load timeout and suppresses late ghost show()', async () => {
+    const closeListeners = new Set<(res?: { isEnded?: boolean }) => void>();
+    const errListeners = new Set<(err: unknown) => void>();
+    let resolveLoad!: () => void;
+    let showCalls = 0;
+
+    const tapAdapter = createTapTapAdapter({
+      runtimeProvider: () => ({
+        createRewardedVideoAd: () => ({
+          load: () =>
+            new Promise<void>((resolve) => {
+              resolveLoad = resolve;
+            }),
+          show: async () => {
+            showCalls++;
+            if (showCalls === 1) throw new Error('cold');
+          },
+          onClose: (cb) => closeListeners.add(cb),
+          offClose: (cb) => closeListeners.delete(cb),
+          onError: (cb) => errListeners.add(cb),
+          offError: (cb) => errListeners.delete(cb),
+        }),
+      }),
+    });
+
+    const ads = new AdController(tapAdapter, {
+      units: { rewardedDefault: '1065042' },
+      minIntervalMs: 0,
+      postClosePreloadDelayMs: 0,
+      loadShowTimeoutMs: 40,
+    });
+
+    const p1 = ads.showRewarded('shop_refresh');
+    // Concurrent fast tap blocked cleanly
+    const rBusy = await ads.showRewarded('shop_refresh');
+    expect(rBusy.rewarded).toBe(false);
+    expect(rBusy.reason).toBe('busy');
+
+    const r1 = await p1;
+    expect(r1.rewarded).toBe(false);
+    expect(r1.reason).toBe('timeout');
+    // Listeners must already be detached immediately on abort
+    expect(closeListeners.size).toBe(0);
+    expect(errListeners.size).toBe(0);
+
+    // Late load() completion must NOT trigger a ghost show()
+    resolveLoad();
+    await new Promise((r) => setTimeout(r, 15));
+    expect(showCalls).toBe(1);
+  });
+
+  it('recovers hung interstitial on handleAppResume and provides safe ad UI helpers', async () => {
+    let afterCount = 0;
+    const baseWeb = createWebAdapter();
+    const adapterWithHungInterstitial = Object.assign(baseWeb, {
+      showInterstitialAd: () => new Promise<boolean>(() => {}),
+    });
+
+    const ads = new AdController(adapterWithHungInterstitial, {
+      units: { interstitial: 'inter_1' },
+      minIntervalMs: 0,
+      resumeGraceTimeoutMs: 25,
+    });
+    ads.setHooks({ onAfterClose: () => afterCount++ });
+
+    const pending = ads.showInterstitial();
+    expect(ads.getState()).toBe('showing');
+    ads.handleAppResume();
+    expect(await pending).toBe(false);
+    expect(ads.getState()).toBe('idle');
+    expect(afterCount).toBe(1);
+
+    // Helpers work cleanly in Node (non-DOM) environment
+    const overlay = createAdLoadingOverlay();
+    expect(overlay.isVisible()).toBe(false);
+    overlay.setVisible(true);
+    expect(overlay.isVisible()).toBe(true);
+    overlay.destroy();
+    expect(overlay.isVisible()).toBe(false);
+
+    expect(formatAdFailureMessage('busy')).toBeNull();
+    expect(formatAdFailureMessage('cooldown')).toBeNull();
+    expect(formatAdFailureMessage('incomplete')).toContain('完整观看');
+    expect(formatAdFailureMessage('timeout')).toContain('超时');
+    expect(formatAdFailureMessage('error')).toContain('暂未就绪');
   });
 });

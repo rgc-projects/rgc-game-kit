@@ -1,5 +1,11 @@
 export { AdController, isPlaceholderAdUnit, type AdControllerOptions } from './AdController.js';
 export {
+  createAdLoadingOverlay,
+  formatAdFailureMessage,
+  type AdLoadingOverlayHandle,
+  type AdLoadingOverlayOptions,
+} from './adUiHelpers.js';
+export {
   createComplianceNotices,
   HEALTH_GAME_NOTICE,
   type CadpaRating,

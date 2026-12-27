@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.1.4] - 2026-12-27
+
+### Added
+- `createAdLoadingOverlay()` (zero-`backdrop-filter` full-screen input-blocking shield, Node/SSR-safe) and `formatAdFailureMessage()` exported from `@rgc/game-kit` / `@rgc/game-kit/sdk`.
+- `RewardedAdPlayCallbacks.onAbort` hook allowing `AdController` watchdogs to detach singleton ad listeners (`offClose` / `offError`) immediately on timeout or resume recovery.
+- `templates/game-starter` now pre-wires `createAdLoadingOverlay()`, `sdk.ads.setHooks(...)`, and `sdk.ads.preload()` out of the box.
+
+### Fixed
+- `MiniGameRewardedDriver.play()` now uses explicit phases (`initial_show` → `reloading` → `retry_show` → `playing`) so cold-show `onError(1004)` retries cleanly while reload-phase `onError` fails fast instead of hanging until timeout, and immediately detaches listeners on abort.
+- `AdController.showInterstitial()` now enforces a safety timeout and `handleAppResume()` grace recovery so hung interstitials cannot permanently deadlock audio or ad state.
+
 ## [0.1.3] - 2026-12-16
 
 ### Changed

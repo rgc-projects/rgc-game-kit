@@ -193,10 +193,36 @@ export class AdController {
     this.state = 'showing';
     this.safeCall(() => this.hooks.onBeforeShow?.());
     try {
-      return await this.platform.showInterstitialAd(unitId);
+      const timeoutMs = this.loadShowTimeoutMs > 0 ? this.loadShowTimeoutMs + 15_000 : 0;
+      return await new Promise<boolean>((resolve) => {
+        let settled = false;
+        let safetyTimer: ReturnType<typeof setTimeout> | null = null;
+        let resumeTimer: ReturnType<typeof setTimeout> | null = null;
+
+        const finish = (ok: boolean) => {
+          if (settled) return;
+          settled = true;
+          if (safetyTimer !== null) clearTimeout(safetyTimer);
+          if (resumeTimer !== null) clearTimeout(resumeTimer);
+          resolve(ok);
+        };
+
+        if (timeoutMs > 0) {
+          safetyTimer = setTimeout(() => finish(false), timeoutMs);
+        }
+        this.activeResumeRecover = () => {
+          if (settled || resumeTimer !== null) return;
+          resumeTimer = setTimeout(() => finish(false), this.resumeGraceTimeoutMs);
+        };
+
+        void Promise.resolve(this.platform.showInterstitialAd!(unitId))
+          .then((ok) => finish(Boolean(ok)))
+          .catch(() => finish(false));
+      });
     } catch {
       return false;
     } finally {
+      this.activeResumeRecover = null;
       this.state = 'idle';
       this.lastFinishAtMs = Date.now();
       this.safeCall(() => this.hooks.onAfterClose?.());
@@ -224,6 +250,7 @@ export class AdController {
       let loadTimer: ReturnType<typeof setTimeout> | null = null;
       let showingTimer: ReturnType<typeof setTimeout> | null = null;
       let resumeTimer: ReturnType<typeof setTimeout> | null = null;
+      const abortListeners: Array<() => void> = [];
 
       const clearAllTimers = () => {
         if (loadTimer !== null) clearTimeout(loadTimer);
@@ -234,28 +261,41 @@ export class AdController {
         resumeTimer = null;
       };
 
-      const finish = (res: { rewarded: boolean; reason: AdFailureReason }) => {
+      const finish = (res: { rewarded: boolean; reason: AdFailureReason }, notifyAbort = false) => {
         if (settled) return;
         settled = true;
         clearAllTimers();
+        if (notifyAbort) {
+          for (const cb of abortListeners) {
+            this.safeCall(cb);
+          }
+        }
+        abortListeners.length = 0;
         resolve(res);
       };
 
       if (this.loadShowTimeoutMs > 0) {
         loadTimer = setTimeout(() => {
-          finish({ rewarded: false, reason: 'timeout' });
+          finish({ rewarded: false, reason: 'timeout' }, true);
         }, this.loadShowTimeoutMs);
       }
 
       this.activeResumeRecover = () => {
         if (settled || resumeTimer !== null) return;
         resumeTimer = setTimeout(() => {
-          finish({ rewarded: false, reason: 'timeout' });
+          finish({ rewarded: false, reason: 'timeout' }, true);
         }, this.resumeGraceTimeoutMs);
       };
 
       const callbacks = {
         isAborted: () => settled,
+        onAbort: (cb: () => void) => {
+          if (settled) {
+            this.safeCall(cb);
+            return;
+          }
+          abortListeners.push(cb);
+        },
         onShowing: () => {
           if (settled) return;
           this.state = 'showing';
@@ -266,7 +306,7 @@ export class AdController {
           }
           if (this.showingSafetyTimeoutMs > 0) {
             showingTimer = setTimeout(() => {
-              finish({ rewarded: false, reason: 'timeout' });
+              finish({ rewarded: false, reason: 'timeout' }, true);
             }, this.showingSafetyTimeoutMs);
           }
         },

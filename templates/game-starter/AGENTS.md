@@ -11,6 +11,7 @@
 
 ## 2. 平台与云服务规范
 - 所有广告、登录、本地双槽存档、云同步、远程配置、排行榜、埋点、震动与安全区统一通过 `import { sdk } from 'virtual:rgc-sdk'` 调用；
+- 激励视频必须接入 `createAdLoadingOverlay()`（加载期全屏阻断输入，禁 `backdrop-filter`），在业务按钮入口守卫 `if (sdk.ads.isBusy()) return;`，并在 `onAfterClose` 中恢复 `suspended`/`interrupted` 音频上下文；
 - 渠道与云服务组合统一在 `rgc.config.ts` 中声明，严禁为多平台开设长期并行 Git 分支；
 - 严禁在 `rgc.config.ts` 或前端源码中写入任何服务端私密密钥（AppSecret / API Token）。
 
