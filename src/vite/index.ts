@@ -23,7 +23,7 @@ function platformImportSpec(platform: PlatformId): { modulePath: string; factory
       return {
         modulePath: '@rgc/game-kit/adapter/taptap',
         factory: 'createTapTapAdapter',
-        optionsExpr: '{}',
+        optionsExpr: '({ allowWebMockFallback: Boolean(import.meta.env?.DEV) })',
       };
     case 'wechat':
       return {

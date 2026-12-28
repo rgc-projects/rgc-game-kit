@@ -59,7 +59,7 @@ export interface TapLeaderboardManagerLike {
 
 export interface TapAchievementManagerLike {
   registerListener?(listener: {
-    onAchievementSuccess?: (res?: Record<string, unknown>) => void;
+    onAchievementSuccess?: (codeOrRes?: unknown, data?: Record<string, unknown>) => void;
     onAchievementFailure?: (achievementId?: unknown, errorCode?: unknown, errorMessage?: unknown) => void;
   }): void;
   unlockAchievement?(opts: { achievementId: string }): void;
@@ -279,6 +279,8 @@ export class TapTapCloudProvider implements ICloudProvider {
   private achievementMgr: TapAchievementManagerLike | null = null;
   private achievementListenerBound = false;
   private readonly achievementWaiters = new Map<string, Array<(ok: boolean) => void>>();
+  private achievementQueue: Promise<unknown> = Promise.resolve();
+  private miniSaveSupportedCache: boolean | null = null;
   private tapDbInitialized = false;
   private native?: TapSdkPlugin;
   private readonly injected?: TapSdkPlugin;
@@ -393,8 +395,16 @@ export class TapTapCloudProvider implements ICloudProvider {
   readonly save = {
     isSupported: (): boolean => {
       if (this.native) return true;
-      const rt = this.getRuntime();
-      return Boolean(rt?.getCloudSaveManager?.() && rt?.getFileSystemManager?.());
+      if (this.miniSaveSupportedCache !== null) return this.miniSaveSupportedCache;
+      try {
+        const rt = this.getRuntime();
+        const supported = Boolean(rt?.getCloudSaveManager?.() && rt?.getFileSystemManager?.());
+        if (rt) this.miniSaveSupportedCache = supported;
+        return supported;
+      } catch {
+        this.miniSaveSupportedCache = false;
+        return false;
+      }
     },
 
     pull: async <T = unknown>(slot: string): Promise<CloudPullResult<T>> => {
@@ -410,9 +420,15 @@ export class TapTapCloudProvider implements ICloudProvider {
 
   private async pullMini<T>(slot: string): Promise<CloudPullResult<T>> {
       const rt = this.getRuntime();
-      const mgr = rt?.getCloudSaveManager?.();
-      const fs = rt?.getFileSystemManager?.();
-      if (!rt || !mgr || !fs) return { envelope: null };
+      let mgr: TapCloudSaveManagerLike | null | undefined;
+      let fs: TapFileSystemManagerLike | null | undefined;
+      try {
+        mgr = rt?.getCloudSaveManager?.();
+        fs = rt?.getFileSystemManager?.();
+      } catch (err) {
+        return { envelope: null, ...tapFailure(err) };
+      }
+      if (!rt || !mgr || !fs) return { envelope: null, error: 'TapTap 云存档运行时不可用' };
 
       const listRes = await invokeTapAsync(mgr.getArchiveList?.bind(mgr), {}, this.apiTimeoutMs);
       const list = normalizeArchiveList(listRes);
@@ -425,7 +441,7 @@ export class TapTapCloudProvider implements ICloudProvider {
 
       const uuid = extractField(matched, ['uuid', 'archiveUuid', 'archiveUUID', 'archive_uuid', 'archiveId', 'id']);
       const fileId = extractField(matched, ['fileId', 'archiveFileId', 'file_id', 'archive_file_id']);
-      if (!uuid) return { envelope: null };
+      if (!uuid) return { envelope: null, error: '云存档元数据缺少 UUID' };
 
       this.cachedUuidBySlot.set(slot, uuid);
 
@@ -437,28 +453,41 @@ export class TapTapCloudProvider implements ICloudProvider {
           archiveUuid: uuid,
           uuid,
           ...(fileId ? { archiveFileId: fileId, fileId } : {}),
+          targetFilePath: dlPath,
           archiveFilePath: dlPath,
           filePath: dlPath,
         },
         this.apiTimeoutMs,
       );
 
+      const resolvedPath = extractField(dataRes, ['filePath', 'archiveFilePath', 'targetFilePath']) || dlPath;
+
       let rawJson = '';
       if (dataRes && 'data' in dataRes && dataRes.data) {
         rawJson = decodeText(dataRes.data);
-      } else if (fs.readFileSync) {
-        rawJson = decodeText(fs.readFileSync(dlPath, 'utf8'));
       } else if (fs.readFile) {
         const readRes = await invokeTapAsync<{ data?: unknown }>(
           fs.readFile.bind(fs),
-          { filePath: dlPath, encoding: 'utf8' },
+          { filePath: resolvedPath, encoding: 'utf8' },
           this.apiTimeoutMs,
         );
         rawJson = decodeText(readRes?.data);
+      } else if (fs.readFileSync) {
+        rawJson = decodeText(fs.readFileSync(resolvedPath, 'utf8'));
       }
 
-      if (!rawJson.trim()) return { envelope: null, revision: uuid };
+      // CRITICAL P0 zero-overwrite protection: once a valid cloud UUID exists, an empty or unparseable
+      // read MUST return an error (NEVER envelope:null without error) so SyncCoordinator never overwrites cloud!
+      if (!rawJson.trim()) {
+        return { envelope: null, revision: uuid, error: '云存档文件读取为空，已阻止覆盖' };
+      }
       const parsed = JSON.parse(rawJson) as CloudSaveEnvelope<T>;
+      if (!parsed || typeof parsed !== 'object' || !('payload' in parsed)) {
+        return { envelope: null, revision: uuid, error: '云存档格式异常，已阻止覆盖' };
+      }
+      if ((parsed.gameId && parsed.gameId !== this.gameId) || (parsed.slot && parsed.slot !== slot)) {
+        return { envelope: null, revision: uuid, error: '云存档标识不匹配，已阻止覆盖' };
+      }
       return {
         envelope: { ...parsed, revision: uuid },
         revision: uuid,
@@ -548,16 +577,23 @@ export class TapTapCloudProvider implements ICloudProvider {
     const rt = this.getRuntime();
     if (!rt || typeof rt.createAchievementManager !== 'function') return null;
     try {
-      this.achievementMgr = rt.createAchievementManager({ toastEnable: true }) ?? null;
+      // Disable native duplicate toast so in-game achievement banner stays clean and avoids native UI contention
+      this.achievementMgr = rt.createAchievementManager({ toastEnable: false }) ?? null;
       if (this.achievementMgr && !this.achievementListenerBound && typeof this.achievementMgr.registerListener === 'function') {
         this.achievementListenerBound = true;
         this.achievementMgr.registerListener({
-          onAchievementSuccess: (res) => {
-            const id = String(res?.achievementId ?? res?.displayId ?? res?.id ?? '');
+          onAchievementSuccess: (firstArg, secondArg) => {
+            // Support BOTH official 2-arg (code, data) and legacy 1-arg (res) callback shapes
+            const id =
+              extractField(secondArg, ['achievementId', 'displayId', 'id']) ||
+              extractField(firstArg, ['achievementId', 'displayId', 'id']);
             this.resolveAchievementWaiters(id, true);
           },
-          onAchievementFailure: (achievementId) => {
-            const id = String(achievementId ?? '');
+          onAchievementFailure: (firstArg, secondArg) => {
+            const id =
+              (typeof firstArg === 'string' && firstArg.trim() ? firstArg.trim() : '') ||
+              extractField(secondArg, ['achievementId', 'displayId', 'id']) ||
+              extractField(firstArg, ['achievementId', 'displayId', 'id']);
             this.resolveAchievementWaiters(id, false);
           },
         });
@@ -757,21 +793,35 @@ export class TapTapCloudProvider implements ICloudProvider {
     });
   }
 
+  private enqueueAchievementOp(task: () => Promise<boolean>): Promise<boolean> {
+    const next = this.achievementQueue.then(task, task);
+    this.achievementQueue = next.then(() => undefined, () => undefined);
+    return next;
+  }
+
   readonly achievements = {
     isSupported: (): boolean => {
-      const rt = this.getRuntime();
-      return Boolean(rt && typeof rt.createAchievementManager === 'function');
+      try {
+        const rt = this.getRuntime();
+        return Boolean(rt && typeof rt.createAchievementManager === 'function');
+      } catch {
+        return false;
+      }
     },
     unlock: async (displayId: string): Promise<boolean> => {
       const mgr = this.getTapAchievement();
       if (!mgr?.unlockAchievement || typeof mgr.registerListener !== 'function' || !displayId) return false;
-      return this.waitAchievementAck(displayId, () => mgr.unlockAchievement!({ achievementId: displayId }));
+      return this.enqueueAchievementOp(() =>
+        this.waitAchievementAck(displayId, () => mgr.unlockAchievement!({ achievementId: displayId })),
+      );
     },
     increment: async (displayId: string, steps = 1): Promise<boolean> => {
       const mgr = this.getTapAchievement();
       const delta = Math.max(1, Math.floor(steps));
       if (!mgr?.incrementAchievement || typeof mgr.registerListener !== 'function' || !displayId || !Number.isFinite(delta)) return false;
-      return this.waitAchievementAck(displayId, () => mgr.incrementAchievement!({ achievementId: displayId, steps: delta }));
+      return this.enqueueAchievementOp(() =>
+        this.waitAchievementAck(displayId, () => mgr.incrementAchievement!({ achievementId: displayId, steps: delta })),
+      );
     },
     openNativeUI: async (): Promise<boolean> => {
       const mgr = this.getTapAchievement();

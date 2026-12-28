@@ -19,8 +19,10 @@ import type {
 export interface TapTapAdapterOptions {
   /** Override runtime lookup (useful in unit tests). */
   runtimeProvider?: () => MiniRuntimeLike | null;
-  /** When running in local browser without `globalThis.tap`, allow mock ad playback (default true). */
+  /** When running in local browser without `globalThis.tap`, allow mock ad playback (default false for prod safety). */
   allowWebMockFallback?: boolean;
+  /** Maximum time to wait for `tap.login()` before falling back to guest identity (default 5000ms). */
+  loginTimeoutMs?: number;
 }
 
 /**
@@ -34,6 +36,7 @@ export class TapTapPlatformAdapter implements IPlatformAdapter {
 
   private readonly getRuntime: () => MiniRuntimeLike | null;
   private readonly allowWebMockFallback: boolean;
+  private readonly loginTimeoutMs: number;
   private readonly adDriver = new MiniGameRewardedDriver();
   private lastVibrateMs = 0;
 
@@ -44,7 +47,8 @@ export class TapTapPlatformAdapter implements IPlatformAdapter {
         const g = globalThis as unknown as { tap?: MiniRuntimeLike; wx?: MiniRuntimeLike };
         return g.tap ?? g.wx ?? null;
       });
-    this.allowWebMockFallback = options.allowWebMockFallback ?? true;
+    this.allowWebMockFallback = options.allowWebMockFallback ?? false;
+    this.loginTimeoutMs = options.loginTimeoutMs ?? 5_000;
   }
 
   async init(): Promise<void> {
@@ -127,10 +131,28 @@ export class TapTapPlatformAdapter implements IPlatformAdapter {
       };
     }
     return new Promise((resolve) => {
+      let settled = false;
+      const done = (identity: PlayerIdentity) => {
+        if (settled) return;
+        settled = true;
+        if (timer !== null) clearTimeout(timer);
+        resolve(identity);
+      };
+      const timer =
+        this.loginTimeoutMs > 0
+          ? setTimeout(() => {
+              done({
+                id: 'taptap_guest',
+                nickname: '访客玩家',
+                provider: 'taptap',
+                isAuthorized: false,
+              });
+            }, this.loginTimeoutMs)
+          : null;
       try {
         rt.login?.({
           success: (res) =>
-            resolve({
+            done({
               id: res.code ?? 'taptap_user',
               nickname: 'TapTap 玩家',
               provider: 'taptap',
@@ -138,7 +160,7 @@ export class TapTapPlatformAdapter implements IPlatformAdapter {
               authCode: res.code,
             }),
           fail: () =>
-            resolve({
+            done({
               id: 'taptap_guest',
               nickname: '访客玩家',
               provider: 'taptap',
@@ -146,7 +168,7 @@ export class TapTapPlatformAdapter implements IPlatformAdapter {
             }),
         });
       } catch {
-        resolve({
+        done({
           id: 'taptap_guest',
           nickname: '访客玩家',
           provider: 'taptap',

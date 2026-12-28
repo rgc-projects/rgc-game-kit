@@ -53,7 +53,8 @@ export class AdController {
     this.showingSafetyTimeoutMs = options.showingSafetyTimeoutMs ?? 180_000;
     this.resumeGraceTimeoutMs = options.resumeGraceTimeoutMs ?? 2_500;
     this.minIntervalMs = options.minIntervalMs ?? 450;
-    this.postClosePreloadDelayMs = options.postClosePreloadDelayMs ?? 600;
+    // Disabled by default so post-revive combat frames are never hit by background video preloads
+    this.postClosePreloadDelayMs = options.postClosePreloadDelayMs ?? 0;
     this.isAdsEnabledFn = options.isAdsEnabled ?? (() => true);
     this.onEvent = options.onEvent;
   }

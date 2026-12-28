@@ -24,6 +24,7 @@ export class TelemetryClient {
   private readonly recent: TelemetryEvent[] = [];
   private readonly pendingQueue: TelemetryEvent[] = [];
   private flushing = false;
+  private failureBackoffUntilMs = 0;
   private globalHandlersInstalled = false;
 
   constructor(options: TelemetryClientOptions) {
@@ -65,7 +66,7 @@ export class TelemetryClient {
     }
     if (this.cloud.telemetry) {
       this.pendingQueue.push(evt);
-      if (this.pendingQueue.length >= this.flushBatchSize) {
+      if (this.pendingQueue.length >= this.flushBatchSize && Date.now() >= this.failureBackoffUntilMs) {
         void this.flush();
       }
     }
@@ -75,11 +76,17 @@ export class TelemetryClient {
     if (!this.cloud.telemetry || this.flushing || this.pendingQueue.length === 0) {
       return false;
     }
+    if (Date.now() < this.failureBackoffUntilMs) {
+      return false;
+    }
     this.flushing = true;
     const batch = this.pendingQueue.splice(0, this.flushBatchSize);
     try {
       const ok = await this.cloud.telemetry.flush(batch);
-      if (!ok) {
+      if (ok) {
+        this.failureBackoffUntilMs = 0;
+      } else {
+        this.failureBackoffUntilMs = Date.now() + 60_000;
         // Re-queue up to maxRingBuffer to avoid unbounded memory growth offline
         this.pendingQueue.unshift(...batch);
         if (this.pendingQueue.length > this.maxRingBuffer) {
@@ -88,6 +95,7 @@ export class TelemetryClient {
       }
       return ok;
     } catch {
+      this.failureBackoffUntilMs = Date.now() + 60_000;
       return false;
     } finally {
       this.flushing = false;

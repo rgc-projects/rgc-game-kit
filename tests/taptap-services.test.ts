@@ -107,4 +107,90 @@ describe('TapTapCloudProvider H5 services (Leaderboard, Achievements, CloudSave,
     expect(await cloud.leaderboard.openNativeUI('kf5yb14s6umsnhjfeq')).toBe(false);
     expect(await cloud.telemetry.flush([{ name: 'run_start', ts: 1, gameId: 'titan-serpent' }])).toBe(false);
   });
+
+  it('P0-1: uses targetFilePath + async readFile first and NEVER returns silent null when cloud UUID exists but read is empty', async () => {
+    const readFileSync = vi.fn(() => '');
+    const readFile = vi.fn(({ filePath, success }) => {
+      expect(filePath).toBe('tapfile://usr/returned_archive.json');
+      success?.({ data: '' }); // empty read!
+    });
+    const getArchiveData = vi.fn(({ targetFilePath, success }) => {
+      expect(targetFilePath).toContain('titan-serpent_main_dl.json');
+      success?.({ filePath: 'tapfile://usr/returned_archive.json' });
+    });
+    const runtime: TapCloudRuntimeLike = {
+      getCloudSaveManager: () => ({
+        getArchiveList: ({ success }) => success?.({
+          archives: [{ uuid: 'uuid-real', fileId: 'f9', metadata: { name: 'titan-serpent_main_v1' } }],
+        }),
+        getArchiveData,
+      }),
+      getFileSystemManager: () => ({ readFile, readFileSync }),
+    };
+
+    const cloud = createTapTapCloudProvider({ runtimeProvider: () => runtime });
+    await cloud.init({ gameId: 'titan-serpent', platformId: 'taptap', getPlayer: () => ({ id: 'u', nickname: 'U', provider: 'taptap', isAuthorized: true }) });
+
+    const pulled = await cloud.save.pull('main');
+    expect(readFile).toHaveBeenCalledTimes(1);
+    expect(readFileSync).not.toHaveBeenCalled();
+    expect(pulled.envelope).toBeNull();
+    // Must carry an explicit error so SyncCoordinator aborts instead of overwriting cloud!
+    expect(pulled.error).toBeTruthy();
+  });
+
+  it('P1-2: parses official 2-arg onAchievementSuccess(code, data) and serializes concurrent achievement calls', async () => {
+    let listener: {
+      onAchievementSuccess?: (codeOrRes?: unknown, data?: Record<string, unknown>) => void;
+    } | null = null;
+    const order: string[] = [];
+    const runtime: TapCloudRuntimeLike = {
+      createAchievementManager: (opts) => {
+        expect(opts?.toastEnable).toBe(false);
+        return {
+          registerListener: (l) => { listener = l; },
+          unlockAchievement: ({ achievementId }) => {
+            order.push(`start:${achievementId}`);
+            setTimeout(() => {
+              order.push(`done:${achievementId}`);
+              listener?.onAchievementSuccess?.(0, { achievementId });
+            }, 5);
+          },
+        };
+      },
+    };
+    const cloud = createTapTapCloudProvider({ runtimeProvider: () => runtime });
+    await cloud.init({ gameId: 'titan-serpent', platformId: 'taptap', getPlayer: () => ({ id: 'u', nickname: 'U', provider: 'taptap', isAuthorized: true }) });
+
+    const [a, b] = await Promise.all([
+      cloud.achievements.unlock('first_merge'),
+      cloud.achievements.unlock('boss_slayer'),
+    ]);
+    expect([a, b]).toEqual([true, true]);
+    // Serialized: second starts only after first completes!
+    expect(order).toEqual(['start:first_merge', 'done:first_merge', 'start:boss_slayer', 'done:boss_slayer']);
+  });
+
+  it('P1-5 & P1-6: TapTap adapter defaults allowWebMockFallback=false and times out hanging login()', async () => {
+    const adapter = createTapTapAdapter({
+      runtimeProvider: () => ({ login: () => { /* intentionally never calls back */ } }),
+      loginTimeoutMs: 30,
+    });
+    expect(adapter.isRewardedAdSupported()).toBe(false);
+    const adRes = await adapter.playRewardedAd('1065042');
+    expect(adRes).toEqual({ rewarded: false, reason: 'unsupported' });
+
+    const identity = await adapter.login();
+    expect(identity.isAuthorized).toBe(false);
+    expect(identity.id).toBe('taptap_guest');
+  });
+
+  it('P1-5: throwing getCloudSaveManager does not crash save.isSupported()', () => {
+    const cloud = createTapTapCloudProvider({
+      runtimeProvider: () => ({
+        getCloudSaveManager: () => { throw new Error('not supported'); },
+      }),
+    });
+    expect(cloud.save.isSupported()).toBe(false);
+  });
 });
