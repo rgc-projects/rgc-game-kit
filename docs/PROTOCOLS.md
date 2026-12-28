@@ -27,7 +27,13 @@
 - **`save`**：`isSupported()` / `pull<T>(slot)` / `push<T>(slot, envelope)`
 - **`remoteConfig`**：`fetchAll()` 返回键值对象
 - **`leaderboard`**：`mode`（`'not_available' | 'in_game' | 'native'`）/ `submit(boardId, score, meta?)` / `getEntries(boardId, opts?)`
-- **`telemetry`**：`flush(events)` 返回是否送达成功（失败时客户端自动保留至队列重试）
+- **`telemetry`**：`flush(events)` 返回是否送达成功（失败时客户端自动保留至队列并按退避冷却重试）
+
+### 2.1 TapTap H5 / 小游戏适配器契约与工作室默认策略（v0.1.5–v0.1.6）
+以下为 `@rgc/game-kit` 对 TapTap H5 / 小游戏运行时的默认适配策略（区别于平台可选参数本身）：
+- **云存档（`TapTapCloudProvider`）**：上传显式提供 `targetFilePath`（便于跨容器路径确定性），下载优先异步 `readFile`；严格区分「确认无档」「读取/解析失败」「本地落盘失败」，任一读/写/校验失败均阻断覆盖上传（零覆盖守卫）。
+- **成就与排行榜**：支持 H5 双协议排行榜提交与查询；成就解锁/步进走串行确认队列，兼容双参 `(code, data)` 回调并默认关闭原生重复提示（`toastEnable: false`）。
+- **登录、广告与埋点**：`login()` 默认 5 秒超时降级防卡首屏；生产构建强制 `allowWebMockFallback: false`；`AdController` 默认关闭广告关闭后立即自动预载（`postClosePreloadDelayMs = 0`，避免复活后立刻回战斗时卡顿，由业务在安全窗口调用 `preload()`）；`TelemetryClient` 支持 TapDB `logEvent` 并在失败后退避冷却，业务层须在战斗期避免高频触发自动 flush。
 
 ---
 
@@ -56,7 +62,10 @@
 - `progressScore`：由各游戏提供的单调递增进度权重（如等级、关卡、时长），用于跨端冲突默认仲裁。
 - `revision`：云端生成的乐观版本标识（TapTap 为 `archiveUuid`，微信为文档 `_id`，自定义云为服务端修订号）。
 
-可选的 `MergeHooks<T>`：validateRemote 校验信封及正文，失败抛错。merge(local, remote) 同步纯合并，优先于 resolveConflict。空档直接恢复有效云档。writeLocal 必须同步提交，失败抛错阻断上传。合并正文与云端不同时才上传合并值。启用合并后，首次成功拉取前即使 force 也禁止上传。localGeneration() 或 markDirty() 追踪上传期间的新进度。提供方返回 conflict 后由调用方重新拉取，限流可附 retryAfterMs。未配置合并时保留旧裁决流程。
+可选的 `MergeHooks<T>`：
+- `validateRemote` 校验信封及正文，失败抛错；仅在明确确认云端目标槽不存在时允许按空档处理，读取、解析、校验或 `writeLocal` 持久化失败一律禁止破坏性回写。
+- `merge(local, remote)` 必须为同步纯函数并满足**幂等收敛契约**：`merge(A, A) === A` 且 `merge(merge(A, B), B) === merge(A, B)`（规范化深度相等）。内容未产生实质变化时保持业务 `revision` 稳定（注意区分**游戏正文 `revision`** 与**云存档信封 `revision`**），防止多端反复拉推死循环；永久解锁/图鉴/成就取合法并集，最高纪录取最大值，金币/消耗券等可消费资产按业务状态与消耗账本裁决（禁止简单取 `max`），本地音量/震动/操控偏好优先保留当前设备。
+- 启用合并后，首次成功拉取前即使 `force` 也禁止上传；仅当合并正文与云端不同时才上传合并值。`localGeneration()` 或 `markDirty()` 追踪上传期间的新进度；提供方返回 `conflict` 后由调用方重新拉取，限流可附 `retryAfterMs`。未配置合并时保留旧裁决流程。
 
 `SyncCoordinatorOptions.pullBeforePush`（默认关闭）用于不支持原子版本比较的提供方，每次推送前刷新版本并合并。所有上传（含 `pullAndMerge()` 与 `force`）共用冷却门禁，默认 `autoUploadCooldownMs` 为 65 秒，显式 `{manual:true}` 使用 `manualUploadCooldownMs`（默认 10 秒）。冷却期间仍可本地合并，待上传状态保留。限流后读写按 65/130/260/300 秒退避，尊重更长的服务端提示；重新登录后应重建协调器。校验并迁移旧版信封后会按当前版本回写。
 

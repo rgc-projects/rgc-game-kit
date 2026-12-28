@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.1.6] - 2026-12-28
+
+### Fixed
+- `TapTapCloudProvider` (`src/clouds/taptap.ts`): explicitly passes `targetFilePath`, prefers async `readFile` when downloading archives, and enforces strict zero-overwrite error guards so read/parse failures never overwrite remote saves with empty local data.
+- TapTap achievements: supports dual-arg `(code, data)` callbacks, serializes unlock/step acknowledgements, and disables duplicate native toast notifications (`toastEnable: false`) by default.
+- `TapTapPlatformAdapter` (`src/adapters/taptap.ts`): adds a 5-second `login()` timeout degradation guard so stalled host auth never blocks game boot.
+- `AdController` (`src/sdk/AdController.ts`) & Vite plugin (`src/vite/index.ts`): defaults `postClosePreloadDelayMs` to `0` (disabling immediate post-close preload during active combat recovery) and blocks web mock-ad fallback in production builds (`allowWebMockFallback: false`).
+- `TelemetryClient` (`src/sdk/TelemetryClient.ts`): adds failure backoff cooldown to avoid tight retry loops on unreachable hosts.
+
+## [0.1.5] - 2026-12-28
+
+### Added
+- `TapTapCloudProvider` & `RgcGameSdk`: H5 dual-protocol leaderboard submit/query, achievement unlock/step acknowledgement queue, strict slot/archive matching for cloud saves, and TapDB `logEvent` telemetry forwarding.
+
 ## [0.1.4] - 2026-12-27
 
 ### Added

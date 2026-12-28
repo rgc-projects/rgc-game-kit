@@ -43,9 +43,13 @@ npm run dev
    - 保持原有类与方法签名不变（如 `PlatformBridge.vibrate`、`ProgressStore.load/save`、`Telemetry.track`），内部转发给 `import { sdk } from 'virtual:rgc-sdk'`；
    - 在 `sdk.storage.createLocalStore` 中配置 **`legacyStorageKeys: ['<旧版 localStorage key>']`**，确保线上老玩家升级后 **100% 自动继承旧存档**。
 5. **在入口 `main.ts` 接入生命周期与云同步**：
-   - 启动时调用 `void sdk.init()`、`sdk.platform.signalGameReady()` 与 `void cloudSync.pullAndMerge()`。
+   - 启动时调用 `void sdk.init()`、`sdk.platform.signalGameReady()`，并在首屏音频解码稳定后的安全窗口（非战斗态）执行 `void cloudSync.pullAndMerge()`。
 6. **回归验证**：
    - 依次执行 `npm run doctor`、`npm run typecheck`、`npm run test`、`npm run build`、`npm run pack:taptap`。
+
+### 2.1 无 DOM 小游戏壳存储注入与安全窗口同步
+- **复用 SDK 双槽能力**：在微信/抖音等无 DOM 小游戏壳（`src/shells/minigame/`）中，严禁重写存档序列化与校验逻辑；只需封装宿主同步读写原语为 `KeyValueStorageLike`（`getItem / setItem / removeItem`）注入 `sdk.storage.createLocalStore({ backend })`，自动复用双槽主备校验、自愈与迁移管线（并在无持久化宿主上打印告警，防止静默退化为内存存储）。
+- **安全窗口同步**：实时战斗与普通暂停期间仅写内存与本地双槽，将云存档同步、排行榜提交、成就上报与广告 `preload()` 统一延后到结算、返回大厅或显式手动同步窗口执行；所有异步回调落地前须重新校验当前战局与阶段。
 
 ---
 
