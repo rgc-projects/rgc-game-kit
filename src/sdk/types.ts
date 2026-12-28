@@ -197,6 +197,17 @@ export interface ICloudProvider {
       boardId: string,
       options?: { limit?: number; period?: 'permanent' | 'daily' | 'weekly' | 'monthly' },
     ): Promise<LeaderboardEntry[]>;
+    openNativeUI?(
+      boardId: string,
+      options?: { collection?: 'PUBLIC' | 'FRIENDS' },
+    ): Promise<boolean>;
+  };
+
+  achievements?: {
+    isSupported(): boolean;
+    unlock(displayId: string): Promise<boolean>;
+    increment(displayId: string, steps?: number): Promise<boolean>;
+    openNativeUI(): Promise<boolean>;
   };
 
   telemetry?: {

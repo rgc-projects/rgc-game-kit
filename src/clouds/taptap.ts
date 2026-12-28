@@ -6,6 +6,7 @@ import type {
   CloudSaveEnvelope,
   ICloudProvider,
   LeaderboardEntry,
+  TelemetryEvent,
 } from '../sdk/types.js';
 
 export interface TapCloudSaveManagerLike {
@@ -21,10 +22,65 @@ export interface TapFileSystemManagerLike {
   readFileSync?(filePath: string, encoding?: string): unknown;
 }
 
+export interface TapLeaderboardCallbackLike {
+  onSuccess?: (res?: unknown) => void;
+  onFailure?: (code?: unknown, message?: unknown) => void;
+}
+
+export interface TapLeaderboardManagerLike {
+  submitScores?(opts: {
+    scores: Array<{ leaderboardId: string; score: number }>;
+    onSuccess?: (res?: unknown) => void;
+    onFailure?: (code?: unknown, message?: unknown) => void;
+    callback?: TapLeaderboardCallbackLike;
+  }): void;
+  openLeaderboard?(opts: {
+    leaderboardId: string;
+    collection?: 'PUBLIC' | 'FRIENDS';
+    onSuccess?: (res?: unknown) => void;
+    onFailure?: (code?: unknown, message?: unknown) => void;
+    callback?: TapLeaderboardCallbackLike;
+  }): void;
+  loadLeaderboardScores?(opts: {
+    leaderboardId: string;
+    collection?: 'PUBLIC' | 'FRIENDS';
+    nextPage?: string;
+    continuationToken?: string;
+    maxCount?: number;
+    maxSize?: number;
+    onSuccess?: (res?: { scores?: Array<Record<string, unknown>>; continuationToken?: string }) => void;
+    onFailure?: (code?: unknown, message?: unknown) => void;
+    callback?: {
+      onSuccess?: (res?: { scores?: Array<Record<string, unknown>>; continuationToken?: string }) => void;
+      onFailure?: (code?: unknown, message?: unknown) => void;
+    };
+  }): void;
+}
+
+export interface TapAchievementManagerLike {
+  registerListener?(listener: {
+    onAchievementSuccess?: (res?: Record<string, unknown>) => void;
+    onAchievementFailure?: (achievementId?: unknown, errorCode?: unknown, errorMessage?: unknown) => void;
+  }): void;
+  unlockAchievement?(opts: { achievementId: string }): void;
+  incrementAchievement?(opts: { achievementId: string; steps: number }): void;
+  showAchievements?(): void;
+}
+
+export interface TapDBDataAnalysisManagerLike {
+  initialize?(opts?: { channel?: string; gameVersion?: string; success?: (res?: unknown) => void; fail?: (err?: unknown) => void }): void;
+  logEvent?(opts: { eventName: string; properties?: Record<string, string | number | boolean>; success?: (res?: unknown) => void; fail?: (err?: unknown) => void }): void;
+  trackEvent?(opts: { eventName: string; properties?: Record<string, unknown> }): void;
+  reportEvent?(eventName: string, properties?: Record<string, unknown>): void;
+}
+
 export interface TapCloudRuntimeLike {
   env?: { USER_DATA_PATH?: string };
   getCloudSaveManager?(): TapCloudSaveManagerLike | null | undefined;
   getFileSystemManager?(): TapFileSystemManagerLike | null | undefined;
+  getLeaderboardManager?(): TapLeaderboardManagerLike | null | undefined;
+  createAchievementManager?(opts?: { toastEnable?: boolean }): TapAchievementManagerLike | null | undefined;
+  getTapDBDataAnalysisManager?(): TapDBDataAnalysisManagerLike | null | undefined;
   setUserCloudStorage?(opts: {
     KVDataList: Array<{ key: string; value: string }>;
     success?: () => void;
@@ -73,7 +129,7 @@ function extractField(item: unknown, keys: string[], depth = 0): string {
     if (typeof v === 'string' && v.trim()) return v.trim();
     if (typeof v === 'number' && Number.isFinite(v)) return String(v);
   }
-  for (const nested of ['archive', 'data', 'result', 'meta', 'archiveMetaData']) {
+  for (const nested of ['archive', 'data', 'result', 'meta', 'metadata', 'archiveMetaData']) {
     if (nested in obj) {
       const found = extractField(obj[nested], keys, depth + 1);
       if (found) return found;
@@ -219,6 +275,11 @@ export class TapTapCloudProvider implements ICloudProvider {
   private readonly apiTimeoutMs: number;
   private gameId = 'rgc_game';
   private cachedUuidBySlot = new Map<string, string>();
+  private leaderboardMgr: TapLeaderboardManagerLike | null = null;
+  private achievementMgr: TapAchievementManagerLike | null = null;
+  private achievementListenerBound = false;
+  private readonly achievementWaiters = new Map<string, Array<(ok: boolean) => void>>();
+  private tapDbInitialized = false;
   private native?: TapSdkPlugin;
   private readonly injected?: TapSdkPlugin;
   private context?: CloudInitContext;
@@ -357,9 +418,9 @@ export class TapTapCloudProvider implements ICloudProvider {
       const list = normalizeArchiveList(listRes);
       const targetName = this.getArchiveName(slot);
 
-      const matched =
-        list.find((item) => extractField(item, ['name', 'archiveName', 'archive_name']) === targetName) ??
-        list[0];
+      const matched = list.find(
+        (item) => extractField(item, ['name', 'archiveName', 'archive_name']) === targetName,
+      );
       if (!matched) return { envelope: null };
 
       const uuid = extractField(matched, ['uuid', 'archiveUuid', 'archiveUUID', 'archive_uuid', 'archiveId', 'id']);
@@ -372,6 +433,7 @@ export class TapTapCloudProvider implements ICloudProvider {
       const dataRes = await invokeTapAsync<Record<string, unknown>>(
         mgr.getArchiveData?.bind(mgr),
         {
+          archiveUUID: uuid,
           archiveUuid: uuid,
           uuid,
           ...(fileId ? { archiveFileId: fileId, fileId } : {}),
@@ -436,8 +498,10 @@ export class TapTapCloudProvider implements ICloudProvider {
           ? await invokeTapAsync(
               mgr.updateArchive?.bind(mgr),
               {
+                archiveUUID: existingUuid,
                 archiveUuid: existingUuid,
                 uuid: existingUuid,
+                metadata: meta,
                 archiveMetaData: meta,
                 archiveFilePath: filePath,
                 filePath,
@@ -447,6 +511,7 @@ export class TapTapCloudProvider implements ICloudProvider {
           : await invokeTapAsync(
               mgr.createArchive?.bind(mgr),
               {
+                metadata: meta,
                 archiveMetaData: meta,
                 archiveFilePath: filePath,
                 filePath,
@@ -466,9 +531,77 @@ export class TapTapCloudProvider implements ICloudProvider {
       }
   }
 
+  private getTapLeaderboard(): TapLeaderboardManagerLike | null {
+    if (this.leaderboardMgr) return this.leaderboardMgr;
+    const rt = this.getRuntime();
+    if (!rt || typeof rt.getLeaderboardManager !== 'function') return null;
+    try {
+      this.leaderboardMgr = rt.getLeaderboardManager() ?? null;
+    } catch {
+      this.leaderboardMgr = null;
+    }
+    return this.leaderboardMgr;
+  }
+
+  private getTapAchievement(): TapAchievementManagerLike | null {
+    if (this.achievementMgr) return this.achievementMgr;
+    const rt = this.getRuntime();
+    if (!rt || typeof rt.createAchievementManager !== 'function') return null;
+    try {
+      this.achievementMgr = rt.createAchievementManager({ toastEnable: true }) ?? null;
+      if (this.achievementMgr && !this.achievementListenerBound && typeof this.achievementMgr.registerListener === 'function') {
+        this.achievementListenerBound = true;
+        this.achievementMgr.registerListener({
+          onAchievementSuccess: (res) => {
+            const id = String(res?.achievementId ?? res?.displayId ?? res?.id ?? '');
+            this.resolveAchievementWaiters(id, true);
+          },
+          onAchievementFailure: (achievementId) => {
+            const id = String(achievementId ?? '');
+            this.resolveAchievementWaiters(id, false);
+          },
+        });
+      }
+    } catch {
+      this.achievementMgr = null;
+    }
+    return this.achievementMgr;
+  }
+
   readonly leaderboard = {
     mode: 'native' as const,
     submit: async (boardId: string, score: number): Promise<boolean> => {
+      const safeScore = Math.max(0, Math.min(9007199254740991, Math.round(score)));
+      const mgr = this.getTapLeaderboard();
+      if (mgr?.submitScores) {
+        return new Promise<boolean>((resolve) => {
+          let settled = false;
+          const timer = setTimeout(() => {
+            if (!settled) {
+              settled = true;
+              resolve(false);
+            }
+          }, this.apiTimeoutMs);
+          const done = (ok: boolean) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            resolve(ok);
+          };
+          try {
+            const onSuccess = () => done(true);
+            const onFailure = () => done(false);
+            mgr.submitScores!({
+              scores: [{ leaderboardId: boardId, score: safeScore }],
+              onSuccess,
+              onFailure,
+              callback: { onSuccess, onFailure },
+            });
+          } catch {
+            done(false);
+          }
+        });
+      }
       const rt = this.getRuntime();
       if (!rt?.setUserCloudStorage) return false;
       try {
@@ -481,7 +614,7 @@ export class TapTapCloudProvider implements ICloudProvider {
                 fail?: (err?: unknown) => void;
               },
             ),
-          { KVDataList: [{ key: boardId, value: String(score) }] },
+          { KVDataList: [{ key: boardId, value: String(safeScore) }] },
           this.apiTimeoutMs,
         );
         return true;
@@ -489,7 +622,205 @@ export class TapTapCloudProvider implements ICloudProvider {
         return false;
       }
     },
-    getEntries: async (): Promise<LeaderboardEntry[]> => [],
+    getEntries: async (
+      boardId: string,
+      options?: { limit?: number; period?: 'permanent' | 'daily' | 'weekly' | 'monthly' },
+    ): Promise<LeaderboardEntry[]> => {
+      const mgr = this.getTapLeaderboard();
+      if (!mgr?.loadLeaderboardScores) return [];
+      return new Promise<LeaderboardEntry[]>((resolve) => {
+        let settled = false;
+        const timer = setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            resolve([]);
+          }
+        }, this.apiTimeoutMs);
+        const done = (entries: LeaderboardEntry[]) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve(entries);
+        };
+        try {
+          const limit = Math.max(1, Math.min(50, options?.limit ?? 20));
+          const onSuccess = (res?: { scores?: Array<Record<string, unknown>>; continuationToken?: string }) => {
+            const rawScores = Array.isArray(res?.scores) ? res.scores : [];
+            const mapped: LeaderboardEntry[] = rawScores.map((item, idx) => {
+              const user = (item.user ?? item.player ?? {}) as Record<string, unknown>;
+              return {
+                rank: Number(item.rank ?? idx + 1) || idx + 1,
+                playerId: String(user.openid ?? user.openId ?? user.userId ?? item.userId ?? `p_${idx}`),
+                nickname: String(user.name ?? user.nickname ?? item.nickname ?? 'TapTap 玩家'),
+                avatar: typeof (user.avatar ?? item.avatar) === 'string' ? String(user.avatar ?? item.avatar) : undefined,
+                score: Number(item.score ?? 0) || 0,
+              };
+            });
+            done(mapped);
+          };
+          const onFailure = () => done([]);
+          mgr.loadLeaderboardScores!({
+            leaderboardId: boardId,
+            collection: 'PUBLIC',
+            nextPage: '',
+            maxCount: limit,
+            maxSize: limit,
+            onSuccess,
+            onFailure,
+            callback: { onSuccess, onFailure },
+          });
+        } catch {
+          done([]);
+        }
+      });
+    },
+    openNativeUI: async (
+      boardId: string,
+      options?: { collection?: 'PUBLIC' | 'FRIENDS' },
+    ): Promise<boolean> => {
+      const mgr = this.getTapLeaderboard();
+      if (!mgr?.openLeaderboard) return false;
+      return new Promise<boolean>((resolve) => {
+        let settled = false;
+        const timer = setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            resolve(false);
+          }
+        }, this.apiTimeoutMs);
+        const done = (ok: boolean) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve(ok);
+        };
+        try {
+          const onSuccess = () => done(true);
+          const onFailure = () => done(false);
+          mgr.openLeaderboard!({
+            leaderboardId: boardId,
+            collection: options?.collection ?? 'PUBLIC',
+            onSuccess,
+            onFailure,
+            callback: { onSuccess, onFailure },
+          });
+        } catch {
+          done(false);
+        }
+      });
+    },
+  };
+
+  private resolveAchievementWaiters(achievementId: string, ok: boolean): void {
+    const exact = achievementId ? this.achievementWaiters.get(achievementId) : undefined;
+    if (exact && exact.length > 0) {
+      // FIFO pop one waiter per callback so concurrent same-ID calls never cross-confirm each other
+      const next = exact.shift()!;
+      if (exact.length === 0) this.achievementWaiters.delete(achievementId);
+      next(ok);
+      return;
+    }
+    // If callback omits achievementId, only resolve when unambiguously a single waiter exists
+    if (!achievementId && this.achievementWaiters.size === 1) {
+      const [onlyKey, onlyList] = [...this.achievementWaiters.entries()][0]!;
+      if (onlyList.length === 1) {
+        this.achievementWaiters.delete(onlyKey);
+        onlyList[0]!(ok);
+      }
+    }
+  }
+
+  private waitAchievementAck(displayId: string, trigger: () => void): Promise<boolean> {
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      const done = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        const list = this.achievementWaiters.get(displayId);
+        if (list) {
+          const rem = list.filter((fn) => fn !== done);
+          if (rem.length > 0) this.achievementWaiters.set(displayId, rem);
+          else this.achievementWaiters.delete(displayId);
+        }
+        resolve(ok);
+      };
+      const timer = setTimeout(() => done(false), Math.min(this.apiTimeoutMs, 4000));
+      const list = this.achievementWaiters.get(displayId) ?? [];
+      list.push(done);
+      this.achievementWaiters.set(displayId, list);
+      try {
+        trigger();
+      } catch {
+        done(false);
+      }
+    });
+  }
+
+  readonly achievements = {
+    isSupported: (): boolean => {
+      const rt = this.getRuntime();
+      return Boolean(rt && typeof rt.createAchievementManager === 'function');
+    },
+    unlock: async (displayId: string): Promise<boolean> => {
+      const mgr = this.getTapAchievement();
+      if (!mgr?.unlockAchievement || typeof mgr.registerListener !== 'function' || !displayId) return false;
+      return this.waitAchievementAck(displayId, () => mgr.unlockAchievement!({ achievementId: displayId }));
+    },
+    increment: async (displayId: string, steps = 1): Promise<boolean> => {
+      const mgr = this.getTapAchievement();
+      const delta = Math.max(1, Math.floor(steps));
+      if (!mgr?.incrementAchievement || typeof mgr.registerListener !== 'function' || !displayId || !Number.isFinite(delta)) return false;
+      return this.waitAchievementAck(displayId, () => mgr.incrementAchievement!({ achievementId: displayId, steps: delta }));
+    },
+    openNativeUI: async (): Promise<boolean> => {
+      const mgr = this.getTapAchievement();
+      if (!mgr?.showAchievements) return false;
+      try {
+        mgr.showAchievements();
+        return true;
+      } catch {
+        return false;
+      }
+    },
+  };
+
+  readonly telemetry = {
+    flush: async (events: TelemetryEvent[]): Promise<boolean> => {
+      if (events.length === 0) return true;
+      const rt = this.getRuntime();
+      // Official capability matrix: PC H5 does not expose getTapDBDataAnalysisManager; guard strictly!
+      if (!rt || typeof rt.getTapDBDataAnalysisManager !== 'function') return false;
+      try {
+        const db = rt.getTapDBDataAnalysisManager();
+        if (!db) return false;
+        if (!this.tapDbInitialized && typeof db.initialize === 'function') {
+          this.tapDbInitialized = true;
+          try { db.initialize({}); } catch { /* ignore idempotent init error */ }
+        }
+        for (const ev of events) {
+          const flatProps: Record<string, string | number | boolean> = {};
+          if (ev.data && typeof ev.data === 'object') {
+            for (const [k, v] of Object.entries(ev.data)) {
+              if (k === 'tapdb_taptap_id') continue;
+              if (typeof v === 'string' || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v))) {
+                flatProps[k] = v;
+              }
+            }
+          }
+          if (typeof db.logEvent === 'function') {
+            db.logEvent({ eventName: ev.name, properties: flatProps });
+          } else if (typeof db.trackEvent === 'function') {
+            db.trackEvent({ eventName: ev.name, properties: flatProps });
+          } else if (typeof db.reportEvent === 'function') {
+            db.reportEvent(ev.name, flatProps);
+          }
+        }
+        return true;
+      } catch {
+        return false;
+      }
+    },
   };
 }
 

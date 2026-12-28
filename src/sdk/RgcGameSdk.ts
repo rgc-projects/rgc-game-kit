@@ -84,6 +84,17 @@ export class RgcGameSdk {
       boardId: string,
       options?: { limit?: number; period?: 'permanent' | 'daily' | 'weekly' | 'monthly' },
     ) => Promise<LeaderboardEntry[]>;
+    openNativeUI: (
+      boardId: string,
+      options?: { collection?: 'PUBLIC' | 'FRIENDS' },
+    ) => Promise<boolean>;
+  };
+
+  readonly achievements: {
+    isSupported: () => boolean;
+    unlock: (displayId: string) => Promise<boolean>;
+    increment: (displayId: string, steps?: number) => Promise<boolean>;
+    openNativeUI: () => Promise<boolean>;
   };
 
   readonly share: {
@@ -236,6 +247,45 @@ export class RgcGameSdk {
           return await self.cloudProvider.leaderboard.getEntries(boardId, opts);
         } catch {
           return [];
+        }
+      },
+      openNativeUI: async (
+        boardId: string,
+        opts?: { collection?: 'PUBLIC' | 'FRIENDS' },
+      ) => {
+        if (!self.cloudProvider.leaderboard?.openNativeUI) return false;
+        try {
+          return await self.cloudProvider.leaderboard.openNativeUI(boardId, opts);
+        } catch {
+          return false;
+        }
+      },
+    };
+
+    this.achievements = {
+      isSupported: () => Boolean(self.cloudProvider.achievements?.isSupported()),
+      unlock: async (displayId: string) => {
+        if (!self.cloudProvider.achievements) return false;
+        try {
+          return await self.cloudProvider.achievements.unlock(displayId);
+        } catch {
+          return false;
+        }
+      },
+      increment: async (displayId: string, steps = 1) => {
+        if (!self.cloudProvider.achievements) return false;
+        try {
+          return await self.cloudProvider.achievements.increment(displayId, steps);
+        } catch {
+          return false;
+        }
+      },
+      openNativeUI: async () => {
+        if (!self.cloudProvider.achievements) return false;
+        try {
+          return await self.cloudProvider.achievements.openNativeUI();
+        } catch {
+          return false;
         }
       },
     };
