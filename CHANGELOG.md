@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.7] - 2026-12-29
+
+### Fixed
+- `MiniGameRewardedDriver` (`src/adapters/_minigameShared.ts`): switched to official WeChat/TapTap single-bind singleton listener pattern (`onClose` / `onError` bound once per `(runtime, adUnitId)` slot and routed to the active session), eliminating repeated `onClose`/`offClose` churn on containers without reliable `offClose`; ignores background auto-preload `onError` emitted while a video is already in `'playing'` phase; supports both `isEnded` and `is_ended` close payloads.
+- `AdController` (`src/sdk/AdController.ts`) & `RgcGameSdk` (`src/sdk/RgcGameSdk.ts`): added `handleAppPause()` wired into lifecycle `onPause` to cancel pending resume grace timers during mid-ad redirects/returns; ignores `handleAppResume()` when `document.hidden === true`; relaxed default `loadShowTimeoutMs` (`9s` -> `15s`) and `resumeGraceTimeoutMs` (`2.5s` -> `8s`) so slow-network reward callbacks are never dropped prematurely.
+- `createAdLoadingOverlay` (`src/sdk/adUiHelpers.ts`): replaced CSS `inset:0` with `top:0;right:0;bottom:0;left:0` for Chromium 70–86 WebView compatibility and tightened `formatAdFailureMessage()` copy.
+
 ## [0.1.6] - 2026-12-28
 
 ### Fixed

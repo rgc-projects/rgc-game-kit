@@ -25,7 +25,7 @@ export interface AdControllerOptions {
  * 1. Strict state machine (idle -> loading -> showing -> idle) + cooldown anti-mash
  * 2. Guaranteed onLoadingChange / onBeforeShow / onAfterClose audio & UI mask hooks
  * 3. Automatic portrait/landscape unit selection + placeholder ID safety block
- * 4. Load timeout circuit breaker (9s) + showing safety watchdog (180s) + resume grace recovery (2.5s)
+ * 4. Load timeout circuit breaker (15s) + showing safety watchdog (180s) + pause-cancellable resume grace recovery (8s)
  * 5. Remote-config kill-switch support for review periods
  */
 export class AdController {
@@ -34,6 +34,7 @@ export class AdController {
   private lastFailureReason: AdFailureReason = 'none';
   private hooks: AdHooks = {};
   private activeResumeRecover: (() => void) | null = null;
+  private activeResumeCancel: (() => void) | null = null;
   private postClosePreloadTimer: ReturnType<typeof setTimeout> | null = null;
 
   private readonly platform: IPlatformAdapter;
@@ -49,9 +50,9 @@ export class AdController {
   constructor(platform: IPlatformAdapter, options: AdControllerOptions = {}) {
     this.platform = platform;
     this.units = options.units ?? {};
-    this.loadShowTimeoutMs = options.loadShowTimeoutMs ?? 9_000;
+    this.loadShowTimeoutMs = options.loadShowTimeoutMs ?? 15_000;
     this.showingSafetyTimeoutMs = options.showingSafetyTimeoutMs ?? 180_000;
-    this.resumeGraceTimeoutMs = options.resumeGraceTimeoutMs ?? 2_500;
+    this.resumeGraceTimeoutMs = options.resumeGraceTimeoutMs ?? 8_000;
     this.minIntervalMs = options.minIntervalMs ?? 450;
     // Disabled by default so post-revive combat frames are never hit by background video preloads
     this.postClosePreloadDelayMs = options.postClosePreloadDelayMs ?? 0;
@@ -109,10 +110,20 @@ export class AdController {
   }
 
   /**
+   * Called automatically when the app moves to background (including mid-ad redirects
+   * to app stores / landing pages or returning to the native video player):
+   * cancels any pending resume grace timer so active ads are never prematurely aborted.
+   */
+  handleAppPause(): void {
+    this.activeResumeCancel?.();
+  }
+
+  /**
    * Called automatically when the app resumes from background:
    * if native ad runtime dropped onClose, unlocks state & audio after grace window.
    */
   handleAppResume(): void {
+    if (typeof document !== 'undefined' && document.hidden) return;
     if (this.state === 'showing') {
       this.activeResumeRecover?.();
     }
@@ -164,6 +175,7 @@ export class AdController {
       result = { rewarded: false, reason: 'error' };
     } finally {
       this.activeResumeRecover = null;
+      this.activeResumeCancel = null;
       this.state = 'idle';
       this.lastFinishAtMs = Date.now();
       this.safeCall(() => this.hooks.onLoadingChange?.(false));
@@ -215,6 +227,12 @@ export class AdController {
           if (settled || resumeTimer !== null) return;
           resumeTimer = setTimeout(() => finish(false), this.resumeGraceTimeoutMs);
         };
+        this.activeResumeCancel = () => {
+          if (resumeTimer !== null) {
+            clearTimeout(resumeTimer);
+            resumeTimer = null;
+          }
+        };
 
         void Promise.resolve(this.platform.showInterstitialAd!(unitId))
           .then((ok) => finish(Boolean(ok)))
@@ -224,6 +242,7 @@ export class AdController {
       return false;
     } finally {
       this.activeResumeRecover = null;
+      this.activeResumeCancel = null;
       this.state = 'idle';
       this.lastFinishAtMs = Date.now();
       this.safeCall(() => this.hooks.onAfterClose?.());
@@ -287,6 +306,12 @@ export class AdController {
           finish({ rewarded: false, reason: 'timeout' }, true);
         }, this.resumeGraceTimeoutMs);
       };
+      this.activeResumeCancel = () => {
+        if (resumeTimer !== null) {
+          clearTimeout(resumeTimer);
+          resumeTimer = null;
+        }
+      };
 
       const callbacks = {
         isAborted: () => settled,
@@ -304,6 +329,10 @@ export class AdController {
           if (loadTimer !== null) {
             clearTimeout(loadTimer);
             loadTimer = null;
+          }
+          if (resumeTimer !== null) {
+            clearTimeout(resumeTimer);
+            resumeTimer = null;
           }
           if (this.showingSafetyTimeoutMs > 0) {
             showingTimer = setTimeout(() => {

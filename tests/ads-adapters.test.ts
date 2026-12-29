@@ -145,46 +145,46 @@ describe('AdController state machine & platform adapters', () => {
     sdk.dispose();
   });
 
-  it('ignores cold-show onError(1004), retries load()->show(), and fails fast on reload-phase onError', async () => {
+  it('binds singleton listeners once, retries load()->show(), and fails fast on reload-phase onError', async () => {
     let closeCb: ((res?: { isEnded?: boolean }) => void) | null = null;
     let errCb: ((err: unknown) => void) | null = null;
+    let onCloseRegistrations = 0;
+    let onErrorRegistrations = 0;
     let showCalls = 0;
     let loadCalls = 0;
     let failOnReload = false;
 
-    const tapAdapter = createTapTapAdapter({
-      runtimeProvider: () => ({
-        createRewardedVideoAd: () => ({
-          load: async () => {
-            loadCalls++;
-            if (failOnReload) {
-              // SDK fires onError during reload without rejecting load() promise
-              errCb?.({ errCode: 1005 });
-              await new Promise(() => {});
-            }
-          },
-          show: async () => {
-            showCalls++;
-            if (showCalls === 1 || failOnReload) {
-              errCb?.({ errCode: 1004 });
-              throw new Error('not ready');
-            }
-            queueMicrotask(() => closeCb?.({ isEnded: true }));
-          },
-          onClose: (cb) => {
-            closeCb = cb;
-          },
-          offClose: (cb) => {
-            if (closeCb === cb) closeCb = null;
-          },
-          onError: (cb) => {
-            errCb = cb;
-          },
-          offError: (cb) => {
-            if (errCb === cb) errCb = null;
-          },
-        }),
+    const mockRuntime: MiniRuntimeLike = {
+      createRewardedVideoAd: () => ({
+        load: async () => {
+          loadCalls++;
+          if (failOnReload) {
+            // SDK fires onError during reload without rejecting load() promise
+            errCb?.({ errCode: 1005 });
+            await new Promise(() => {});
+          }
+        },
+        show: async () => {
+          showCalls++;
+          if (showCalls === 1 || failOnReload) {
+            errCb?.({ errCode: 1004 });
+            throw new Error('not ready');
+          }
+          queueMicrotask(() => closeCb?.({ isEnded: true }));
+        },
+        onClose: (cb) => {
+          onCloseRegistrations++;
+          closeCb = cb;
+        },
+        onError: (cb) => {
+          onErrorRegistrations++;
+          errCb = cb;
+        },
       }),
+    };
+
+    const tapAdapter = createTapTapAdapter({
+      runtimeProvider: () => mockRuntime,
     });
 
     const ads = new AdController(tapAdapter, {
@@ -199,21 +199,21 @@ describe('AdController state machine & platform adapters', () => {
     expect(r1.rewarded).toBe(true);
     expect(loadCalls).toBe(1);
     expect(showCalls).toBe(2);
-    expect(closeCb).toBeNull();
-    expect(errCb).toBeNull();
+    expect(onCloseRegistrations).toBe(1);
+    expect(onErrorRegistrations).toBe(1);
 
-    // 2. Reload-phase onError fails fast without waiting for 2s timeout
+    // 2. Reload-phase onError fails fast without waiting for 2s timeout or re-binding listeners
     failOnReload = true;
     const started = Date.now();
     const r2 = await ads.showRewarded('shop_refresh');
     expect(r2.rewarded).toBe(false);
     expect(r2.reason).toBe('error');
     expect(Date.now() - started).toBeLessThan(500);
-    expect(closeCb).toBeNull();
-    expect(errCb).toBeNull();
+    expect(onCloseRegistrations).toBe(1);
+    expect(onErrorRegistrations).toBe(1);
   });
 
-  it('detaches singleton ad listeners immediately on load timeout and suppresses late ghost show()', async () => {
+  it('clears active session on load timeout, suppresses late ghost show(), and ignores stale onClose', async () => {
     const closeListeners = new Set<(res?: { isEnded?: boolean }) => void>();
     const errListeners = new Set<(err: unknown) => void>();
     let resolveLoad!: () => void;
@@ -231,9 +231,7 @@ describe('AdController state machine & platform adapters', () => {
             if (showCalls === 1) throw new Error('cold');
           },
           onClose: (cb) => closeListeners.add(cb),
-          offClose: (cb) => closeListeners.delete(cb),
           onError: (cb) => errListeners.add(cb),
-          offError: (cb) => errListeners.delete(cb),
         }),
       }),
     });
@@ -254,14 +252,69 @@ describe('AdController state machine & platform adapters', () => {
     const r1 = await p1;
     expect(r1.rewarded).toBe(false);
     expect(r1.reason).toBe('timeout');
-    // Listeners must already be detached immediately on abort
-    expect(closeListeners.size).toBe(0);
-    expect(errListeners.size).toBe(0);
+    // Exactly one singleton listener bound, never stacked
+    expect(closeListeners.size).toBe(1);
+    expect(errListeners.size).toBe(1);
 
     // Late load() completion must NOT trigger a ghost show()
     resolveLoad();
     await new Promise((r) => setTimeout(r, 15));
     expect(showCalls).toBe(1);
+
+    // Stale onClose firing after timeout must be a safe no-op
+    for (const cb of closeListeners) cb({ isEnded: true });
+    expect(ads.getState()).toBe('idle');
+  });
+
+  it('cancels resume grace timer on handleAppPause and ignores background onError during active playback', async () => {
+    let closeCb: ((res?: { isEnded?: boolean }) => void) | null = null;
+    let errCb: ((err: unknown) => void) | null = null;
+
+    const tapAdapter = createTapTapAdapter({
+      runtimeProvider: () => ({
+        createRewardedVideoAd: () => ({
+          load: async () => {},
+          show: async () => {},
+          onClose: (cb) => {
+            closeCb = cb;
+          },
+          onError: (cb) => {
+            errCb = cb;
+          },
+        }),
+      }),
+    });
+
+    const ads = new AdController(tapAdapter, {
+      units: { rewardedDefault: '1065042' },
+      minIntervalMs: 0,
+      postClosePreloadDelayMs: 0,
+      resumeGraceTimeoutMs: 45,
+      showingSafetyTimeoutMs: 5000,
+    });
+
+    const pending = ads.showRewarded('vanguard_reinforce');
+    await new Promise((r) => setTimeout(r, 10));
+    expect(ads.getState()).toBe('showing');
+
+    // Simulate brief mid-ad resume (e.g., landing page / shake bounce) followed quickly by returning to ad (onPause)
+    ads.handleAppResume();
+    await new Promise((r) => setTimeout(r, 15));
+    ads.handleAppPause();
+
+    // Simulate background auto-preload no-fill error while the current ad is still playing
+    errCb?.({ errCode: 1004 });
+
+    // Wait well past resumeGraceTimeoutMs (45ms): active ad must NOT have been killed!
+    await new Promise((r) => setTimeout(r, 80));
+    expect(ads.getState()).toBe('showing');
+
+    // Player finishes watching and taps X -> reward MUST succeed!
+    closeCb?.({ isEnded: true });
+    const res = await pending;
+    expect(res.rewarded).toBe(true);
+    expect(res.reason).toBe('none');
+    expect(ads.getState()).toBe('idle');
   });
 
   it('recovers hung interstitial on handleAppResume and provides safe ad UI helpers', async () => {

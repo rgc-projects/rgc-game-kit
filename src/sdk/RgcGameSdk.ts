@@ -322,6 +322,7 @@ export class RgcGameSdk {
 
     this.unbindLifecycle = this.platformAdapter.bindLifecycle({
       onPause: () => {
+        this.ads.handleAppPause();
         void this.telemetry.flush();
         for (const cb of this.pauseListeners) cb();
       },

@@ -56,7 +56,7 @@ export function createAdLoadingOverlay(options: AdLoadingOverlayOptions = {}): A
     style.id = styleId;
     style.textContent =
       '@keyframes rgc-ad-spin{to{transform:rotate(360deg)}}' +
-      '.rgc-ad-loading-mask{position:fixed;inset:0;display:none;align-items:center;justify-content:center;padding:20px;background:rgba(6,10,22,0.74);pointer-events:auto;touch-action:none;user-select:none;-webkit-user-select:none;}' +
+      '.rgc-ad-loading-mask{position:fixed;top:0;right:0;bottom:0;left:0;display:none;align-items:center;justify-content:center;padding:20px;background:rgba(6,10,22,0.74);pointer-events:auto;touch-action:none;user-select:none;-webkit-user-select:none;}' +
       '.rgc-ad-loading-mask.is-visible{display:flex;}' +
       '.rgc-ad-loading-card{min-width:210px;max-width:280px;padding:18px 22px;border-radius:12px;background:rgba(12,18,36,0.96);border:1px solid rgba(56,189,248,0.42);box-shadow:0 12px 32px rgba(0,0,0,0.55);display:flex;flex-direction:column;align-items:center;gap:8px;text-align:center;font-family:system-ui,-apple-system,sans-serif;}' +
       '.rgc-ad-loading-spinner{width:30px;height:30px;border-radius:50%;border:3px solid rgba(56,189,248,0.22);border-top-color:#38bdf8;animation:rgc-ad-spin 0.8s linear infinite;}' +
@@ -117,14 +117,14 @@ export function formatAdFailureMessage(reason: AdFailureReason): string | null {
     case 'cooldown':
       return null;
     case 'incomplete':
-      return '完整观看激励视频才能领取奖励哦';
+      return '完整观看后可领取奖励';
     case 'timeout':
-      return '激励视频加载超时，请稍后再试';
+      return '广告响应超时，请稍后再试';
     case 'disabled_by_config':
     case 'unsupported':
     case 'not_configured':
     case 'error':
     default:
-      return '激励视频暂未就绪，请稍后再试';
+      return '广告暂未就绪，请稍后再试';
   }
 }

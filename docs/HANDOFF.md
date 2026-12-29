@@ -11,7 +11,7 @@
 | **包名** | `@rgc/game-kit` |
 | **本地路径** | `E:\AI\google\rgc-game-kit`（WSL 路径 `/mnt/e/AI/google/rgc-game-kit`） |
 | **GitHub 远端** | `https://github.com/rgc-projects/rgc-game-kit`（Public） |
-| **当前基线版本** | `v0.1.6` |
+| **当前基线版本** | `v0.1.7` |
 | **运行要求** | Node.js `>= 18.18.0`（实测 `v20.12.0`），Vite `>= 5.0.0` |
 | **远端推送方式** | 遵循工作区规范，一律在 WSL 下使用 `gh` + `git push`（已登录账号 `rgc318`） |
 
@@ -23,7 +23,7 @@
 
 | 游戏仓库 | 当前状态 | 接入与实测摘要 |
 | :--- | :--- | :--- |
-| **`titan-serpent`** | **已接入 `v0.1.6` 并已 TapTap 正式上线** | 1 核 + 双壳（Web / TapTap H5 + 微信无 DOM 壳）；293/293 单测全绿，TapTap 首版 `V-20261228` 已上线、`V-20261229` 审核中，微信 `4065.52 KiB / 4096 KiB` |
+| **`titan-serpent`** | **已接入 `v0.1.7` 并已 TapTap 正式上线** | 1 核 + 双壳（Web / TapTap H5 + 微信无 DOM 壳）；全量单测全绿，TapTap 首版 `V-20261228` 已上线、激励视频单绑单例与防误杀看门狗加固，微信 `< 4096 KiB` |
 | **`cat-blade-brawl`** | **已接入 `v0.1.1` 并推送 `main`** | 净删 290 行重复代码；106/106 单测、`build:web`（6.83 MB）、`pack:h5`（5673 KB ZIP）与浏览器实拍全过 |
 | **`taba-squishy-lab`** | **已接入 `v0.1.1` 并推送 `main`** | 7/7 单测、`build`（0.77 MB）、`pack:taptap`（314 KB ZIP）全过，无损继承老存档 Key |
 | **`mozhen-word-td`** | **已接入 `v0.1.1`（本地 `main` 已提交）** | 8/8 单测、`build:web`（0.08 MB）、`pack:taptap`（31.24 KB ZIP）全过 |

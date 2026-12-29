@@ -169,29 +169,59 @@ export function detectTouchDevice(isMiniGameHost: boolean): boolean {
   return isMiniGameHost;
 }
 
+interface RewardedAdCloseEvent {
+  isEnded?: boolean;
+  is_ended?: boolean;
+}
+
+interface ActiveRewardedSession {
+  phase: 'initial_show' | 'reloading' | 'retry_show' | 'playing';
+  onClose: (res?: RewardedAdCloseEvent) => void;
+  onError: (err: unknown) => void;
+}
+
+interface BoundRewardedSlot {
+  ad: MiniRewardedAdLike;
+  active: ActiveRewardedSession | null;
+}
+
 /**
  * Official singleton rewarded video player for wx/tap mini-game runtimes:
  * - Reuses ad instance per (runtime, adUnitId)
- * - Safely retries `load() -> show()` when cold `show()` rejects without letting
- *   transient `onError` terminate the promise prematurely.
+ * - Binds `onClose` and `onError` ONCE per singleton ad instance (official WeChat/TapTap best practice)
+ *   and routes callbacks to the active session slot, preventing listener stacking or broken `offClose` drops
+ * - Safely retries `load() -> show()` when cold `show()` rejects and ignores background auto-preload
+ *   `onError` events emitted while an ad is already actively playing
  */
 export class MiniGameRewardedDriver {
-  private readonly cache = new WeakMap<MiniRuntimeLike, Map<string, MiniRewardedAdLike>>();
+  private readonly cache = new WeakMap<MiniRuntimeLike, Map<string, BoundRewardedSlot>>();
   private readonly preloading = new WeakMap<MiniRuntimeLike, Set<string>>();
 
-  getOrCreate(rt: MiniRuntimeLike, adUnitId: string): MiniRewardedAdLike | null {
+  private getOrCreateSlot(rt: MiniRuntimeLike, adUnitId: string): BoundRewardedSlot | null {
     if (!rt.createRewardedVideoAd) return null;
     let byUnit = this.cache.get(rt);
     if (!byUnit) {
       byUnit = new Map();
       this.cache.set(rt, byUnit);
     }
-    let ad = byUnit.get(adUnitId);
-    if (!ad) {
-      ad = rt.createRewardedVideoAd({ adUnitId });
-      byUnit.set(adUnitId, ad);
+    let slot = byUnit.get(adUnitId);
+    if (!slot) {
+      const ad = rt.createRewardedVideoAd({ adUnitId });
+      slot = { ad, active: null };
+      const boundSlot = slot;
+      ad.onClose((res) => {
+        boundSlot.active?.onClose(res as RewardedAdCloseEvent | undefined);
+      });
+      ad.onError((err) => {
+        boundSlot.active?.onError(err);
+      });
+      byUnit.set(adUnitId, slot);
     }
-    return ad;
+    return slot;
+  }
+
+  getOrCreate(rt: MiniRuntimeLike, adUnitId: string): MiniRewardedAdLike | null {
+    return this.getOrCreateSlot(rt, adUnitId)?.ad ?? null;
   }
 
   async preload(rt: MiniRuntimeLike | null, adUnitId: string): Promise<void> {
@@ -202,18 +232,15 @@ export class MiniGameRewardedDriver {
       this.preloading.set(rt, active);
     }
     if (active.has(adUnitId)) return;
-    const ad = this.getOrCreate(rt, adUnitId);
-    if (!ad) return;
+    const slot = this.getOrCreateSlot(rt, adUnitId);
+    if (!slot || slot.active !== null) return;
 
     active.add(adUnitId);
-    const noopErr = () => {};
-    ad.onError(noopErr);
     try {
-      await Promise.resolve(ad.load());
+      await Promise.resolve(slot.ad.load());
     } catch {
-      // Ignore silent preload errors
+      // Ignore silent preload errors; singleton onError is already attached once
     } finally {
-      ad.offError?.(noopErr);
       active.delete(adUnitId);
     }
   }
@@ -226,48 +253,48 @@ export class MiniGameRewardedDriver {
     if (!rt?.createRewardedVideoAd) {
       return { rewarded: false, reason: 'unsupported' };
     }
-    const ad = this.getOrCreate(rt, adUnitId);
-    if (!ad) {
+    const slot = this.getOrCreateSlot(rt, adUnitId);
+    if (!slot) {
       return { rewarded: false, reason: 'error' };
     }
+    const { ad } = slot;
 
     return new Promise((resolve) => {
       let settled = false;
-      let phase: 'initial_show' | 'reloading' | 'retry_show' | 'playing' = 'initial_show';
-
-      const cleanup = () => {
-        ad.offClose?.(onClose);
-        ad.offError?.(onError);
-      };
 
       const finish = (rewarded: boolean, reason: AdFailureReason) => {
         if (settled) return;
         settled = true;
-        cleanup();
+        if (slot.active === session) {
+          slot.active = null;
+        }
         resolve({ rewarded, reason });
       };
 
-      const onClose = (res?: { isEnded?: boolean }) => {
-        if (callbacks?.isAborted?.()) {
-          finish(false, 'timeout');
-          return;
-        }
-        const ended = res === undefined || Boolean(res.isEnded);
-        finish(ended, ended ? 'none' : 'incomplete');
+      const session: ActiveRewardedSession = {
+        phase: 'initial_show',
+        onClose: (res?: RewardedAdCloseEvent) => {
+          if (callbacks?.isAborted?.()) {
+            finish(false, 'timeout');
+            return;
+          }
+          const ended = res === undefined || Boolean(res.isEnded ?? res.is_ended);
+          finish(ended, ended ? 'none' : 'incomplete');
+        },
+        onError: () => {
+          // 1. Cold initial show() often emits onError(1004) right before rejecting into load()->show()
+          // 2. While playing, host SDKs may auto-preload the next ad and emit onError(1004) on no-fill;
+          //    never abort an in-progress ad on background onError (only onClose or watchdog ends playback)
+          if (session.phase === 'initial_show' || session.phase === 'playing') return;
+          if (callbacks?.isAborted?.()) {
+            finish(false, 'timeout');
+            return;
+          }
+          finish(false, 'error');
+        },
       };
 
-      const onError = () => {
-        // Only ignore transient error emitted right before cold initial show() rejects into load() -> show()
-        if (phase === 'initial_show') return;
-        if (callbacks?.isAborted?.()) {
-          finish(false, 'timeout');
-          return;
-        }
-        finish(false, 'error');
-      };
-
-      ad.onClose(onClose);
-      ad.onError(onError);
+      slot.active = session;
       callbacks?.onAbort?.(() => finish(false, 'timeout'));
 
       let initialShow: Promise<void>;
@@ -282,7 +309,7 @@ export class MiniGameRewardedDriver {
             finish(false, 'timeout');
             return;
           }
-          phase = 'playing';
+          session.phase = 'playing';
           callbacks?.onShowing?.();
         })
         .catch(() => {
@@ -290,7 +317,7 @@ export class MiniGameRewardedDriver {
             finish(false, 'timeout');
             return;
           }
-          phase = 'reloading';
+          session.phase = 'reloading';
           let loadPromise: Promise<void>;
           try {
             loadPromise = Promise.resolve(ad.load());
@@ -303,12 +330,12 @@ export class MiniGameRewardedDriver {
                 finish(false, 'timeout');
                 return;
               }
-              phase = 'retry_show';
+              session.phase = 'retry_show';
               return ad.show();
             })
             .then(() => {
               if (settled || callbacks?.isAborted?.()) return;
-              phase = 'playing';
+              session.phase = 'playing';
               callbacks?.onShowing?.();
             })
             .catch(() => {
