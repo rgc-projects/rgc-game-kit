@@ -11,7 +11,7 @@
 | **包名** | `@rgc/game-kit` |
 | **本地路径** | `E:\AI\google\rgc-game-kit`（WSL 路径 `/mnt/e/AI/google/rgc-game-kit`） |
 | **GitHub 远端** | `https://github.com/rgc-projects/rgc-game-kit`（Public） |
-| **当前基线版本** | `v0.1.7` |
+| **当前基线版本** | `v0.1.8` |
 | **运行要求** | Node.js `>= 18.18.0`（实测 `v20.12.0`），Vite `>= 5.0.0` |
 | **远端推送方式** | 遵循工作区规范，一律在 WSL 下使用 `gh` + `git push`（已登录账号 `rgc318`） |
 
@@ -69,3 +69,14 @@
 - **v0.3.x**：
   - 提供可选的 `rgc-ui-kit` 无框架轻量合规模态框（开屏忠告、适龄提示、存档码导入导出、广告加载防误触遮罩）；
   - 支持资源自动分包清单与 Cloudflare R2 CDN 上传命令（`rgc assets push`）。
+
+---
+
+## 6. 维护记录
+
+### [0.1.8] - 2026-12-29
+
+- 微信与 TapTap 激励视频严格识别关闭结果，同一广告位复用加载请求并拒绝并发播放。重试展示期间的瞬态 `onError` 和埋点异常不会中断正常结算。
+- 超时后优先销毁旧实例。无 `destroy()` 的单例宿主缺少会话标识，SDK 按待回收的旧回调数和新视频开始后的 1,500 ms 窗口判断归属。联调时需关注旧回调超过窗口才到达、旧回调缺失且新视频快速关闭两种情况。
+- `sdk.init()` 并发调用共享一次初始化，失败后可重试。`sdk.createAdController()` 默认继承广告位并接收暂停和恢复事件，`dispose()` 清空额外控制器注册。公共 API 与存档格式保持兼容。
+- 回归入口为 `npm run test -- tests/ads-adapters.test.ts`，完整门禁为 `npm run check`。

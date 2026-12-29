@@ -164,7 +164,7 @@ export class AdController {
     this.lastFailureReason = 'none';
     this.safeCall(() => this.hooks.onLoadingChange?.(true));
     this.safeCall(() => this.hooks.onBeforeShow?.());
-    this.onEvent?.('ad_request', { scene, platform: this.platform.id, adUnitId });
+    this.safeCall(() => this.onEvent?.('ad_request', { scene, platform: this.platform.id, adUnitId }));
 
     let result: { rewarded: boolean; reason: AdFailureReason } = { rewarded: false, reason: 'error' };
     try {
@@ -188,11 +188,13 @@ export class AdController {
       }
     }
 
-    this.onEvent?.(result.rewarded ? 'ad_rewarded' : 'ad_closed_unrewarded', {
-      scene,
-      platform: this.platform.id,
-      reason: result.reason,
-    });
+    this.safeCall(() =>
+      this.onEvent?.(result.rewarded ? 'ad_rewarded' : 'ad_closed_unrewarded', {
+        scene,
+        platform: this.platform.id,
+        reason: result.reason,
+      }),
+    );
 
     return { rewarded: result.rewarded, reason: result.reason, scene, adUnitId };
   }
@@ -352,7 +354,7 @@ export class AdController {
     try {
       fn();
     } catch {
-      // Never allow UI/audio hook exceptions to corrupt ad state machine
+      // UI, audio and telemetry callbacks must not affect playback or settlement.
     }
   }
 }

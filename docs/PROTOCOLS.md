@@ -16,7 +16,24 @@
 | `vibrate(level)` | 内置 `≥ 45ms` 节流保护，不支持设备静默无报错 |
 | `login()` | 失败时降级返回 `{ isAuthorized: false, provider }`，禁止 reject 导致游戏卡死 |
 | `bindLifecycle(handlers)` | 必须返回幂等清理函数 `() => void`；后台切出触发 `onPause`，前台恢复触发 `onResume` |
-| `playRewardedAd(adUnitId, cb)` | 进入实际播放时必须触发 `cb.onShowing()`；关闭时明确区分 `rewarded: true` 与 `reason: 'incomplete' \| 'error' \| 'unsupported'` |
+| `playRewardedAd(adUnitId, cb)` | 进入实际播放时触发 `cb.onShowing()`，成功返回 `rewarded: true` 和 `reason: 'none'`，失败原因见 `AdFailureReason` |
+
+### 1.1 微信与 TapTap 激励视频（v0.1.8）
+
+| 宿主 `onClose` 数据 | `rewarded` | `reason` |
+| :--- | :--- | :--- |
+| `undefined`（兼容微信基础库 2.1.0 以前的回调） | `true` | `none` |
+| 布尔完成标记为 `true` | `true` | `none` |
+| 布尔完成标记为 `false` | `false` | `incomplete` |
+| 其他数据，包括 `null`、`{}`、字符串和无法读取的字段 | `false` | `error` |
+
+优先读取布尔型 `isEnded`，缺失或类型不符时再检查 `is_ended`。同一适配器内，相同运行时和广告位只允许一个活跃会话，重复播放返回 `busy`。冷启动重试复用进行中的预加载。`reloading` 阶段收到 `onError` 立即失败，两次展示均以 `show()` 的拒绝判定展示失败。
+
+看门狗超时后，支持 `destroy()` 的宿主会在下次请求时创建新实例。纯单例宿主每有一次已发起展示的会话超时，就记录一个待处理的旧关闭回调。仅在计数大于零时，空闲、尚未进入播放或进入播放不足 1,500 ms 收到的关闭回调会消耗一次计数并被忽略。
+
+### 1.2 SDK 初始化与广告控制器
+
+并发的 `sdk.init()` 调用共享首次调用的选项和结果，失败后可再次初始化。`sdk.createAdController()` 在未指定 `units` 时继承 SDK 默认广告位。主控制器与额外控制器同步接收暂停和恢复事件，`dispose()` 会移除额外控制器的注册。同步埋点异常不改变广告结果。
 
 ---
 

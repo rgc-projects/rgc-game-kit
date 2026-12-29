@@ -4,6 +4,36 @@ import { createWebAdapter } from '../src/adapters/web.js';
 import { createLocalCloudProvider } from '../src/clouds/local.js';
 import { AdController, createAdLoadingOverlay, createGameSdk, formatAdFailureMessage } from '../src/sdk/index.js';
 import type { MiniRuntimeLike } from '../src/adapters/_minigameShared.js';
+import { createRewardedHost, rewardedSessionTests } from './rewardedSessions.js';
+
+describe('Mini-game rewarded close outcomes', () => {
+  it.each([
+    [null, 'error'],
+    [{}, 'error'],
+    ['false', 'error'],
+    [{ isEnded: 'false' }, 'error'],
+    [{ is_ended: 1 }, 'error'],
+    [{ is_ended: true }, 'none'],
+    [{ is_ended: false }, 'incomplete'],
+    [{ isEnded: false, is_ended: true }, 'incomplete'],
+    [{ isEnded: 1, is_ended: true }, 'none'],
+    [undefined, 'none'],
+  ] as const)('maps %j to %s even on immediate close', async (payload, reason) => {
+    const host = createRewardedHost();
+    const play = host.platform.playRewardedAd('unit');
+    host.close(payload);
+    await expect(play).resolves.toEqual({ rewarded: reason === 'none', reason });
+  });
+
+  it('treats a throwing host getter as an unknown close', async () => {
+    const host = createRewardedHost();
+    const play = host.platform.playRewardedAd('unit');
+    host.close({ get isEnded() { throw new Error('bridge disconnected'); } });
+    await expect(play).resolves.toEqual({ rewarded: false, reason: 'error' });
+  });
+});
+
+describe('Rewarded session isolation and SDK lifecycle', rewardedSessionTests);
 
 describe('AdController state machine & platform adapters', () => {
   it('blocks placeholder IDs, enforces cooldown, respects remote kill-switch, and always invokes audio hooks', async () => {
@@ -267,25 +297,8 @@ describe('AdController state machine & platform adapters', () => {
   });
 
   it('cancels resume grace timer on handleAppPause and ignores background onError during active playback', async () => {
-    let closeCb: ((res?: { isEnded?: boolean }) => void) | null = null;
-    let errCb: ((err: unknown) => void) | null = null;
-
-    const tapAdapter = createTapTapAdapter({
-      runtimeProvider: () => ({
-        createRewardedVideoAd: () => ({
-          load: async () => {},
-          show: async () => {},
-          onClose: (cb) => {
-            closeCb = cb;
-          },
-          onError: (cb) => {
-            errCb = cb;
-          },
-        }),
-      }),
-    });
-
-    const ads = new AdController(tapAdapter, {
+    const host = createRewardedHost();
+    const ads = new AdController(host.platform, {
       units: { rewardedDefault: '1065042' },
       minIntervalMs: 0,
       postClosePreloadDelayMs: 0,
@@ -303,14 +316,14 @@ describe('AdController state machine & platform adapters', () => {
     ads.handleAppPause();
 
     // Simulate background auto-preload no-fill error while the current ad is still playing
-    errCb?.({ errCode: 1004 });
+    host.error({ errCode: 1004 });
 
     // Wait well past resumeGraceTimeoutMs (45ms): active ad must NOT have been killed!
     await new Promise((r) => setTimeout(r, 80));
     expect(ads.getState()).toBe('showing');
 
     // Player finishes watching and taps X -> reward MUST succeed!
-    closeCb?.({ isEnded: true });
+    host.close({ isEnded: true });
     const res = await pending;
     expect(res.rewarded).toBe(true);
     expect(res.reason).toBe('none');

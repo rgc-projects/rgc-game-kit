@@ -35,6 +35,9 @@ export class RgcGameSdk {
   private readonly platformAdapter: IPlatformAdapter;
   private readonly cloudProvider: ICloudProvider;
   private initialized = false;
+  private initPromise: Promise<void> | null = null;
+  private readonly defaultAdUnits: GameSdkOptions['ads'];
+  private readonly extraAdControllers = new Set<AdController>();
   private currentPlayer: PlayerIdentity;
   private unbindLifecycle: (() => void) | null = null;
   private readonly pauseListeners = new Set<() => void>();
@@ -135,8 +138,9 @@ export class RgcGameSdk {
       getPlayerId: () => this.currentPlayer.id,
     });
 
+    this.defaultAdUnits = options.ads;
     this.ads = new AdController(this.platformAdapter, {
-      units: options.ads,
+      units: this.defaultAdUnits,
       minIntervalMs: options.adMinIntervalMs ?? 450,
       isAdsEnabled: () => this.config.getBoolean('adsEnabled', true),
       onEvent: (name, data) => this.telemetry.track(name, data),
@@ -305,29 +309,55 @@ export class RgcGameSdk {
   }
 
   /** Idempotent SDK initialization. Safe to call multiple times. */
-  async init(options: { autoLogin?: boolean; installCrashHandlers?: boolean } = {}): Promise<void> {
-    if (this.initialized) return;
-    this.initialized = true;
+  init(options: { autoLogin?: boolean; installCrashHandlers?: boolean } = {}): Promise<void> {
+    if (this.initPromise) return this.initPromise;
+    if (this.initialized) return Promise.resolve();
 
-    await this.platformAdapter.init();
-    await this.cloudProvider.init({
-      gameId: this.gameId,
-      platformId: this.platformAdapter.id,
-      getPlayer: () => this.currentPlayer,
+    // Publish the shared promise before invoking host code. dispose() invalidates the attempt.
+    const pending = Promise.resolve().then(async () => {
+      if (this.initPromise !== pending) return;
+      try {
+        await this.platformAdapter.init();
+        if (this.initPromise !== pending) return;
+        await this.cloudProvider.init({
+          gameId: this.gameId,
+          platformId: this.platformAdapter.id,
+          getPlayer: () => this.currentPlayer,
+        });
+        if (this.initPromise !== pending) return;
+        if (options.installCrashHandlers !== false) this.telemetry.installGlobalHandlers();
+        this.bindLifecycle();
+        if (options.autoLogin) await this.player.login();
+        if (this.initPromise !== pending) return;
+        void this.config.refresh();
+        this.telemetry.track('sdk_init', { platform: this.platformAdapter.id, cloud: this.cloudProvider.id });
+        this.initialized = true;
+      } catch (error) {
+        if (this.initPromise === pending) {
+          this.initialized = false;
+          this.unbindLifecycle?.();
+          this.unbindLifecycle = null;
+        }
+        throw error;
+      } finally {
+        if (this.initPromise === pending) this.initPromise = null;
+      }
     });
+    this.initPromise = pending;
+    return pending;
+  }
 
-    if (options.installCrashHandlers !== false) {
-      this.telemetry.installGlobalHandlers();
-    }
-
+  private bindLifecycle(): void {
     this.unbindLifecycle = this.platformAdapter.bindLifecycle({
       onPause: () => {
         this.ads.handleAppPause();
+        for (const ads of this.extraAdControllers) ads.handleAppPause();
         void this.telemetry.flush();
         for (const cb of this.pauseListeners) cb();
       },
       onResume: () => {
         this.ads.handleAppResume();
+        for (const ads of this.extraAdControllers) ads.handleAppResume();
         for (const cb of this.resumeListeners) cb();
       },
       onBackButton: () => {
@@ -338,25 +368,18 @@ export class RgcGameSdk {
         return false;
       },
     });
-
-    if (options.autoLogin) {
-      await this.player.login();
-    }
-
-    void this.config.refresh();
-    this.telemetry.track('sdk_init', {
-      platform: this.platformAdapter.id,
-      cloud: this.cloudProvider.id,
-    });
   }
 
   /** Creates an isolated AdController bound to the active compile-time platform adapter. */
   createAdController(options: AdControllerOptions = {}): AdController {
-    return new AdController(this.platformAdapter, {
+    const controller = new AdController(this.platformAdapter, {
       isAdsEnabled: () => this.config.getBoolean('adsEnabled', true),
       onEvent: (name, data) => this.telemetry.track(name, data),
       ...options,
+      units: options.units ?? this.defaultAdUnits,
     });
+    this.extraAdControllers.add(controller);
+    return controller;
   }
 
   dispose(): void {
@@ -365,6 +388,8 @@ export class RgcGameSdk {
     this.pauseListeners.clear();
     this.resumeListeners.clear();
     this.backListeners.clear();
+    this.extraAdControllers.clear();
+    this.initPromise = null;
     this.initialized = false;
   }
 }

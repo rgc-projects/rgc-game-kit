@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.8] - 2026-12-29
+
+### Fixed
+- WeChat and TapTap rewarded ads now accept only boolean `isEnded` or `is_ended` flags, plus the legacy `undefined` completion signal. Malformed close events return `error` without granting a reward.
+- Timed-out ad instances are destroyed and evicted when possible. Singleton hosts filter outstanding late closes before playback and during the first 1,500 ms of a new video.
+- Concurrent requests for the same ad slot return `busy`. Preload and cold-show recovery share a pending load. Transient errors during either show attempt no longer override a successful display.
+- Throwing telemetry callbacks no longer interrupt ad settlement. Additional controllers inherit default units and receive pause/resume events. Concurrent SDK initialization shares one attempt and can be retried after failure.
+
 ## [0.1.7] - 2026-12-29
 
 ### Fixed
