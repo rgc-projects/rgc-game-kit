@@ -23,9 +23,9 @@
 
 | 游戏仓库 | 当前状态 | 接入与实测摘要 |
 | :--- | :--- | :--- |
-| **`titan-serpent`** | **已接入 `v0.1.7` 并已 TapTap 正式上线** | 1 核 + 双壳（Web / TapTap H5 + 微信无 DOM 壳）；全量单测全绿，TapTap 首版 `V-20261228` 已上线、激励视频单绑单例与防误杀看门狗加固，微信 `< 4096 KiB` |
-| **`cat-blade-brawl`** | **已接入 `v0.1.1` 并推送 `main`** | 净删 290 行重复代码；106/106 单测、`build:web`（6.83 MB）、`pack:h5`（5673 KB ZIP）与浏览器实拍全过 |
-| **`taba-squishy-lab`** | **已接入 `v0.1.1` 并推送 `main`** | 7/7 单测、`build`（0.77 MB）、`pack:taptap`（314 KB ZIP）全过，无损继承老存档 Key |
+| **`titan-serpent`** | **已接入 `v0.1.8` 并已 TapTap 正式上线** | 1 核 + 双壳（Web / TapTap H5 + 微信无 DOM 壳）；294/294 单测全绿，TapTap `V-20261229` 已上线、`V-20261229-1` 审核中，微信 `4070.36 KiB / 4096 KiB` |
+| **`cat-blade-brawl`** | **已接入 `v0.1.8` 并推送 `main`** | 116/116 单测全绿、`build:web`（6.83 MB）、`build:taptap`（6.51 MB）、`pack:h5`（5677.45 KB ZIP）全过，已补齐广告期全链路输入锁与云合并防丢进度 |
+| **`taba-squishy-lab`** | **已接入 `v0.1.8` 并推送 `main`** | 378/378 单测全绿、`build`（2.32 MB）、`build:taptap`（1.65 MB）、`pack:taptap`（994.39 KB ZIP）全过，已补齐 Chrome 70 目标、全局广告输入锁与原子发奖写档 |
 | **`mozhen-word-td`** | **已接入 `v0.1.1`（本地 `main` 已提交）** | 8/8 单测、`build:web`（0.08 MB）、`pack:taptap`（31.24 KB ZIP）全过 |
 | **`neon-apex`** | **已接入 `v0.1.1`（本地验证通过，保留原有未提交 WIP）** | `doctor`、`build`（7.41 MB）、`build:taptap`（7.42 MB）全过，未动原有未提交玩法改动 |
 | **`starlight-story`** | **已接入 `v0.1.1` 并推送 `main`** | `doctor`、`build`（0.20 MB）、`pack:taptap`（71.74 KB ZIP）全过 |
